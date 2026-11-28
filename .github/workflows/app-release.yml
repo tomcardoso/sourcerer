@@ -219,6 +219,10 @@ jobs:
       - name: Download all build artifacts
         uses: actions/download-artifact@v4
         with:
+          # Only the installers (dist-<os>). The run's other artifacts, such as the traces a failed
+          # end-to-end test keeps, would otherwise be attached to the release; a re-run of failed
+          # jobs keeps the earlier attempt's artifacts.
+          pattern: dist-*
           path: artifacts/
 
       - name: Tag the commit (a release started by hand)
