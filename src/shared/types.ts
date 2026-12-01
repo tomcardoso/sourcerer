@@ -208,6 +208,12 @@ export interface UpdateContactInput {
   handles?: ContactHandleInput[];
 }
 
+/** A contact's notes, saved on their own from the contact panel. */
+export interface UpdateContactNotesInput {
+  contactId: string;
+  notes: string;
+}
+
 /**
  * One email, phone number, messaging handle or link added to a contact on its own, from the
  * contact panel's "Add detail" row, without resending (and so rewriting) the rest of the contact.

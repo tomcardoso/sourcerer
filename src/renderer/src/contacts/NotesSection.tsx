@@ -21,6 +21,10 @@ interface Props {
 export default function NotesSection({ contactId, contactName, notes, onSaved }: Props) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
+  // What was just saved, shown until the refreshed contact arrives, so the old notes don't flash back.
+  const [justSaved, setJustSaved] = useState<string | null>(null);
+  useEffect(() => { setJustSaved(null); }, [notes, contactId]);
+  const shown = justSaved ?? notes;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   // Another contact in the same panel starts out of edit mode.
@@ -35,7 +39,8 @@ export default function NotesSection({ contactId, contactName, notes, onSaved }:
   }, [editing]);
 
   const { execute: save, isPending: saving, error } = useMutation(async () => {
-    await window.sourcerer.updateContactNotes(contactId, draft);
+    await window.sourcerer.updateContactNotes({ contactId, notes: draft });
+    setJustSaved(draft.trim() || null);
     setEditing(false);
     onSaved();
     return true;
@@ -48,7 +53,7 @@ export default function NotesSection({ contactId, contactName, notes, onSaved }:
   } : null);
 
   function start() {
-    setDraft(notes ?? '');
+    setDraft(shown ?? '');
     setEditing(true);
   }
 
@@ -93,8 +98,8 @@ export default function NotesSection({ contactId, contactName, notes, onSaved }:
           </div>
           {error && <div className="notes-section-error">Couldn’t save the notes. Try again.</div>}
         </>
-      ) : notes ? (
-        <p className="detail-notes">{linkifyText(notes)}</p>
+      ) : shown ? (
+        <p className="detail-notes">{linkifyText(shown)}</p>
       ) : (
         <button type="button" className="notes-section-empty" onClick={start}>Add notes…</button>
       )}

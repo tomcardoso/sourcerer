@@ -374,6 +374,15 @@ describe('contacts:add-detail', () => {
     ]);
   });
 
+  it('cleans up an "other" link\'s label as the edit form does', async () => {
+    const id = insertContact(testDb, 'Alice Smith');
+    testDb.prepare('UPDATE users SET wayback_enabled = 0 WHERE id = 1').run();
+    expect(addDetail({ contactId: id, kind: 'link', linkType: 'other', value: 'https://example.com/a', label: '  Blue\u0007sky \n  profile' + 'x'.repeat(60) })).toEqual({ ok: true });
+    const { label } = testDb.prepare('SELECT label FROM contact_links WHERE contact_id = ?').get(id) as { label: string };
+    expect(label.startsWith('Bluesky profile')).toBe(true);
+    expect(label).toHaveLength(40);
+  });
+
   it('reports a contact that no longer exists', async () => {
     expect(addDetail({ contactId: 'gone', kind: 'email', value: 'a@example.com' })).toEqual({ ok: false, reason: 'not_found' });
   });

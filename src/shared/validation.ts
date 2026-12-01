@@ -27,3 +27,15 @@ export function validateUrl(raw: string): boolean {
     return false;
   }
 }
+
+// The label of an "other" link: one line, no control characters, at most OTHER_LABEL_MAX long.
+export const OTHER_LABEL_MAX = 40;
+
+export function sanitizeOtherLabel(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\s+/g, ' ')            // collapse whitespace runs
+    // eslint-disable-next-line no-control-regex -- intentionally stripping control characters
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .slice(0, OTHER_LABEL_MAX);
+}

@@ -141,8 +141,11 @@ export default function QuickAddDetail({ contact, onAdded }: Props) {
     if (trimmed && !current) runCheck(trimmed, type).catch(() => {});
   }
 
-  /** Adds the typed detail. Resolves to true once it's saved. */
-  async function add(): Promise<boolean> {
+  /**
+   * Adds the typed detail. Resolves to true once it's saved. From the unsaved-changes prompt
+   * (`fromPrompt`), a warning about another contact doesn't stop it: the reporter asked to save.
+   */
+  async function add(fromPrompt = false): Promise<boolean> {
     const v = value.trim();
     if (!v || busy || liveFormat || duplicate) return false;
     const t = type;
@@ -153,7 +156,7 @@ export default function QuickAddDetail({ contact, onAdded }: Props) {
       const collisionShown = current?.collision ?? null;
       const result = current ?? await runCheck(v, t);
       if (result.format) return false;
-      if (result.collision && !collisionShown) return false;
+      if (result.collision && !collisionShown && !fromPrompt) return false;
 
       const cleanLabel = !t.hasLabel ? '' : t.linkType === 'other' ? sanitizeOtherLabel(label) : label.trim();
       const base = { contactId: contact.id, value: v };
@@ -197,7 +200,7 @@ export default function QuickAddDetail({ contact, onAdded }: Props) {
 
   useUnsavedChanges(open && trimmed ? {
     label: `A detail you were adding to ${contact.name}`,
-    save: add,
+    save: () => add(true),
   } : null);
 
   function onKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
@@ -273,7 +276,9 @@ export default function QuickAddDetail({ contact, onAdded }: Props) {
       {error && <div className="ac-collision-warn">{error}</div>}
 
       <div className="qa-detail-actions">
-        <Button variant="primary" size="sm" onClick={() => add()} disabled={busy || !trimmed || !!formatWarning || duplicate}>Add</Button>
+        {/* Keeping focus in the value field means a click doesn't start the blur check, which could
+            otherwise finish before the click and let it skip the "Already on" warning. */}
+        <Button variant="primary" size="sm" onMouseDown={(e) => e.preventDefault()} onClick={() => add()} disabled={busy || !trimmed || !!formatWarning || duplicate}>Add</Button>
         <Button variant="secondary" size="sm" onClick={close} disabled={busy}>Done</Button>
         <span className="qa-detail-keys">↵ adds · form stays open</span>
       </div>

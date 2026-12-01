@@ -107,11 +107,13 @@ test('notes and details can be added where they are shown, checked as the edit f
   await value.press('Enter');
   await expect(panel.getByText('⚠ Invalid email address')).toBeVisible();
 
-  // An address another contact has stops the first Enter, so it's seen, and the second adds it.
+  // An address another contact has stops the first Add, so it's seen, and the second adds it.
+  const addButton = panel.getByRole('button', { name: 'Add', exact: true });
   await value.fill('harbour.desk@example.org');
-  await value.press('Enter');
+  await addButton.click();
   await expect(panel.locator('.ac-collision-warn', { hasText: 'Already on:' })).toContainText('Ingrid Salo');
-  await value.press('Enter');
+  await expect(panel.getByRole('link', { name: 'harbour.desk@example.org' })).toHaveCount(0);
+  await addButton.click();
   await expect(panel.getByText('harbour.desk@example.org')).toBeVisible();
 
   // Escape closes the row, not the drawer.

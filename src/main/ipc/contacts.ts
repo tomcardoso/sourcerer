@@ -3,7 +3,7 @@ import { v4 as uuidv4 } from 'uuid';
 import fs from 'fs/promises';
 import type Database from 'better-sqlite3-multiple-ciphers';
 import { getDatabase, isDatabaseOpen } from '../database';
-import { normalizeEmail, normalizePhone, validateEmail, validateUrl } from '../sanitize';
+import { normalizeEmail, normalizePhone, sanitizeOtherLabel, validateEmail, validateUrl } from '../sanitize';
 import { broadcastRemindersChanged } from './reminders';
 import { checkOutreachReminders } from '../sync/outreach-checker';
 import { safeScreenshotPath } from './screenshots';
@@ -14,6 +14,7 @@ import type {
   UpdateContactInput,
   AddContactDetailInput,
   AddContactDetailResult,
+  UpdateContactNotesInput,
   UpdateMembershipInput,
   ContactEmail,
   ContactPhone,
@@ -579,7 +580,7 @@ export function registerContactHandlers(): void {
 
   // Saves only the notes, for the contact panel's in-place notes editor. contacts:update rewrites
   // every email, phone, link and handle from what it's sent, so it can't be used for one field.
-  ipcMain.handle('contacts:update-notes', (_, { contactId, notes }: { contactId: string; notes: string }): void => {
+  ipcMain.handle('contacts:update-notes', (_, { contactId, notes }: UpdateContactNotesInput): void => {
     if (typeof notes !== 'string') throw new Error('notes must be a string');
     const now = Math.floor(Date.now() / 1000);
     const { changes } = stmt(getDatabase(), 'UPDATE contacts SET notes = ?, updated_at = ? WHERE id = ?')
@@ -626,7 +627,7 @@ export function registerContactHandlers(): void {
       // One URL per contact whatever its type, as the table's unique index has it.
       if (stmt(db, 'SELECT 1 FROM contact_links WHERE contact_id = ? AND url = ?').get(data.contactId, raw)) return { ok: false, reason: 'duplicate' };
       insert = () => stmt(db, 'INSERT INTO contact_links (id, contact_id, type, label, url, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .run(uuidv4(), data.contactId, data.linkType, data.linkType === 'other' ? label : null, raw, nextSort('contact_links'), now);
+        .run(uuidv4(), data.contactId, data.linkType, data.linkType === 'other' ? (sanitizeOtherLabel(rawLabel ?? '') || null) : null, raw, nextSort('contact_links'), now);
       if (data.linkType === 'website') archiveUrl = raw;
     } else {
       return { ok: false, reason: 'invalid' };

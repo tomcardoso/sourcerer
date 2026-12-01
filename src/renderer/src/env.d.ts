@@ -10,6 +10,7 @@ import type {
   UpdateContactInput,
   AddContactDetailInput,
   AddContactDetailResult,
+  UpdateContactNotesInput,
   UpdateMembershipInput,
   ProjectContactRow,
   InteractionLogEntry,
@@ -91,7 +92,7 @@ declare global {
       getContact: (id: string) => Promise<ContactDetail>;
       createContact: (data: CreateContactInput) => Promise<ContactListItem>;
       updateContact: (data: UpdateContactInput) => Promise<void>;
-      updateContactNotes: (contactId: string, notes: string) => Promise<void>;
+      updateContactNotes: (data: UpdateContactNotesInput) => Promise<void>;
       addContactDetail: (data: AddContactDetailInput) => Promise<AddContactDetailResult>;
       deleteContact: (id: string) => Promise<void>;
       listContactsForProject: (projectId: string) => Promise<ProjectContactRow[]>;

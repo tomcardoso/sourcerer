@@ -1,7 +1,7 @@
 import net from 'net';
 import { parsePhoneNumberFromString } from 'libphonenumber-js';
 import type { CountryCode } from 'libphonenumber-js';
-export { validateEmail, validateUrl } from '@shared/validation';
+export { validateEmail, validateUrl, sanitizeOtherLabel } from '@shared/validation';
 
 export function normalizeEmail(raw: string): string {
   return raw.trim().toLowerCase();
