@@ -4,6 +4,7 @@ import { fmtDateFull } from '../utils/fmtDate';
 import GlobalTab from './GlobalTab';
 import ProjectTab from './ProjectTab';
 import ContactPrintSheet from './ContactPrintSheet';
+import Button from '../shell/Button';
 import { UnsavedScopeProvider, guardUnsaved, useUnsavedScope, type UnsavedScope } from '../hooks/useUnsavedChanges';
 import '../views/View.css';
 import './ContactDetail.css';
@@ -77,6 +78,7 @@ export default function ContactDetail({ contactId, onClose, onDeleted, onUpdated
     let cancelled = false;
     setContact(null);
     setActiveTab('global');
+    setIsEditing(false);
     setInteractionCount(null);
     setPrintLogs([]);
     window.sourcerer.getContact(contactId).then((c) => { if (!cancelled) setContact(c); });
@@ -126,6 +128,14 @@ export default function ContactDetail({ contactId, onClose, onDeleted, onUpdated
     onUpdated();
   }
 
+  // The full edit form lives on the Global tab; any unsaved edit elsewhere is dealt with first.
+  function openEditForm() {
+    guardUnsaved(scope, () => {
+      setActiveTab('global');
+      setIsEditing(true);
+    });
+  }
+
   function switchTab(tab: Tab) {
     if (tab === activeTab) return;
     guardUnsaved(scope, () => setActiveTab(tab));
@@ -161,7 +171,12 @@ export default function ContactDetail({ contactId, onClose, onDeleted, onUpdated
             <div className="detail-loading">Loading…</div>
           )}
         </div>
-        <button className="detail-close" onClick={() => guardUnsaved(scope, onClose)} aria-label="Close">×</button>
+        <div className="detail-header-actions">
+          {contact && !isEditing && (
+            <Button variant="secondary" size="sm" onClick={openEditForm}>Edit</Button>
+          )}
+          <button className="detail-close" onClick={() => guardUnsaved(scope, onClose)} aria-label="Close">×</button>
+        </div>
       </div>
       <div className="view-rule-thick" />
       <div className="view-rule-thin" />
@@ -192,6 +207,7 @@ export default function ContactDetail({ contactId, onClose, onDeleted, onUpdated
               onRefresh={reload}
               onMembershipChanged={handleMembershipChanged}
               onDeleted={onDeleted}
+              editing={isEditing}
               onEditingChange={setIsEditing}
               user={user}
             />

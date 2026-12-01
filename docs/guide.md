@@ -64,6 +64,15 @@ Each contact can hold:
 - **Messaging handles** — Signal, WhatsApp, Telegram, and others, with a type label
 - **Links** — LinkedIn, X, Instagram, Facebook, personal website, or a custom label
 
+### Editing a contact
+
+Click **Edit** at the top of a contact's details, next to the close button, to change any of their fields. It opens the Global tab's edit form from either tab.
+
+Two things don't need the full form:
+
+- **Notes** — click **Edit** beside the Notes heading (or **Add notes…** if there are none yet) to change them where they are. **Save** keeps the change (or press ⌘↵ on a Mac, Ctrl+↵ elsewhere); **Cancel** or Esc leaves them as they were.
+- **New details** — click **+ Add detail** at the top of the Global tab to add an email address, phone number, messaging handle or link. Pick the type, or type or paste the value and Sourcerer suggests one (an address with an @ is an email, a linkedin.com link is LinkedIn, and so on): check it before you add, since a phone number could as easily be for Signal or WhatsApp. Press Enter or **Add**; the row stays open for the next one, and **Done** or Esc closes it. Values are checked as the edit form checks them: an invalid email address, phone number or URL, or one the contact already has, can't be added, and if another contact already has the same email or number Sourcerer names them first and adds it when you press Add again. To change or remove an existing detail, use **Edit**.
+
 ### Staleness indicator
 
 Contacts you have not touched in a configurable number of days are flagged with a visual indicator in the contacts list. The threshold is set in [Settings](#settings). This is useful for keeping a source list warm — especially contacts you are not actively working but want to stay in periodic touch with.
@@ -153,7 +162,7 @@ When you log an interaction with a contact whose status is **Not yet contacted**
 
 ### Unsaved changes
 
-If you've typed something in a contact's details and not saved it yet — an edit to the contact, a log entry, a reminder, a draft, a tag or a project's theme — and then do something that would throw it away, such as switching between the Global and Project tabs, choosing another project, closing the details, opening another contact or going to another view, Sourcerer asks first. You can save what you typed, discard it, or keep editing.
+If you've typed something in a contact's details and not saved it yet — an edit to the contact or its notes, a detail you were adding, a log entry, a reminder, a draft, a tag or a project's theme — and then do something that would throw it away, such as switching between the Global and Project tabs, choosing another project, closing the details, opening another contact or going to another view, Sourcerer asks first. You can save what you typed, discard it, or keep editing.
 
 ### Manual reminders
 

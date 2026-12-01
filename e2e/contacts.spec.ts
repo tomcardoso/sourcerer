@@ -45,6 +45,98 @@ test('a contact can be edited, tagged and deleted, and each change outlasts a re
   await expect(s.page.locator('.search-empty')).toBeVisible();
 });
 
+test('notes and details can be added where they are shown, checked as the edit form checks them, and outlast a restart', async ({ launch }) => {
+  let s = await launch();
+  await createVault(s.page);
+  await unlock(s.page);
+  await createProject(s.page, 'Ferry Inquiry');
+  await addContact(s.page, 'Ingrid Salo', { email: 'harbour.desk@example.org' });
+  await s.page.keyboard.press('Escape');
+  await addContact(s.page, 'Wilhelmina Strand', { projects: ['Ferry Inquiry'] });
+
+  let panel = s.page.locator('.detail-panel');
+
+  // Notes: started from the empty section, saved with the keyboard.
+  await panel.getByRole('button', { name: 'Add notes…' }).click();
+  const notesInput = panel.getByRole('textbox', { name: 'Notes' });
+  await notesInput.fill('Met at the ferry board meeting.');
+  await notesInput.press('Control+Enter');
+  await expect(panel.locator('.detail-notes')).toHaveText('Met at the ferry board meeting.');
+
+  // Escape cancels an edit to them without closing the drawer.
+  await panel.getByRole('button', { name: 'Edit notes' }).click();
+  await notesInput.fill('Something else');
+  await notesInput.press('Escape');
+  await expect(panel).toBeVisible();
+  await expect(panel.locator('.detail-notes')).toHaveText('Met at the ferry board meeting.');
+
+  // Details: the type follows what's typed, Enter adds, and the row stays open for the next one.
+  await panel.getByRole('button', { name: '+ Add detail' }).click();
+  const type = panel.getByRole('combobox', { name: 'Type' });
+  const value = panel.getByRole('textbox', { name: 'Value' });
+  await value.fill('W.Strand@Example.org');
+  await expect(type).toHaveValue('email');
+  await panel.getByRole('textbox', { name: 'Label' }).fill('work');
+  await value.press('Enter');
+  await expect(panel.getByText('w.strand@example.org')).toBeVisible();
+  await expect(value).toHaveValue('');
+
+  await value.fill('(902) 555-0148');
+  await expect(type).toHaveValue('phone');
+  await value.press('Enter');
+  await expect(panel.getByText('+1 902 555 0148')).toBeVisible();
+
+  await value.fill('https://www.linkedin.com/in/wstrand');
+  await expect(type).toHaveValue('link-linkedin');
+  await value.press('Enter');
+  await expect(panel.getByRole('link', { name: 'https://www.linkedin.com/in/wstrand' })).toBeVisible();
+
+  await type.selectOption('handle-signal');
+  await value.fill('wstrand.07');
+  await value.press('Enter');
+  await expect(panel.getByText('wstrand.07')).toBeVisible();
+
+  // What the edit form would warn about, this warns about too.
+  await value.fill('w.strand@example.org');
+  await expect(panel.getByText('⚠ Already added')).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Add', exact: true })).toBeDisabled();
+  await value.fill('+1 902 555 0148');
+  await expect(panel.getByText('⚠ Already added')).toBeVisible();
+  await type.selectOption('email');
+  await value.fill('not-an-email@');
+  await value.press('Enter');
+  await expect(panel.getByText('⚠ Invalid email address')).toBeVisible();
+
+  // An address another contact has stops the first Add, so it's seen, and the second adds it.
+  const addButton = panel.getByRole('button', { name: 'Add', exact: true });
+  await value.fill('harbour.desk@example.org');
+  await addButton.click();
+  await expect(panel.locator('.ac-collision-warn', { hasText: 'Already on:' })).toContainText('Ingrid Salo');
+  await expect(panel.getByRole('link', { name: 'harbour.desk@example.org' })).toHaveCount(0);
+  await addButton.click();
+  await expect(panel.getByText('harbour.desk@example.org')).toBeVisible();
+
+  // Escape closes the row, not the drawer.
+  await value.press('Escape');
+  await expect(panel.getByRole('button', { name: '+ Add detail' })).toBeVisible();
+  await expect(panel).toBeVisible();
+
+  // The full edit form opens from the header, even from the Project tab.
+  await panel.locator('.detail-tab', { hasText: 'Project' }).click();
+  await panel.getByRole('button', { name: 'Edit', exact: true }).click();
+  await expect(panel.locator('.detail-tab', { hasText: 'Global' })).toHaveClass(/detail-tab--active/);
+  await expect(panel.locator('.form-label', { hasText: 'Organization' })).toBeVisible();
+  await panel.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+  s = await restart(s, launch);
+  panel = await openContact(s.page, 'Wilhelmina Strand');
+  await expect(panel.locator('.detail-notes')).toHaveText('Met at the ferry board meeting.');
+  for (const text of ['w.strand@example.org', 'harbour.desk@example.org', '+1 902 555 0148', 'wstrand.07']) {
+    await expect(panel.getByText(text)).toBeVisible();
+  }
+  await expect(panel.getByRole('link', { name: 'https://www.linkedin.com/in/wstrand' })).toBeVisible();
+});
+
 test('unsaved edits in a contact are kept, saved or discarded on request before they would be lost', async ({ launch }) => {
   let s = await launch();
   await createVault(s.page);

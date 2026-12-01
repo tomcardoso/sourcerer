@@ -16,6 +16,9 @@ import type {
   ContactDetail,
   CreateContactInput,
   UpdateContactInput,
+  AddContactDetailInput,
+  AddContactDetailResult,
+  UpdateContactNotesInput,
   UpdateMembershipInput,
   ProjectContactRow,
   InteractionLogEntry,
@@ -136,6 +139,10 @@ const sourcererApi = {
     ipcRenderer.invoke('contacts:create', data),
   updateContact: (data: UpdateContactInput): Promise<void> =>
     ipcRenderer.invoke('contacts:update', data),
+  updateContactNotes: (data: UpdateContactNotesInput): Promise<void> =>
+    ipcRenderer.invoke('contacts:update-notes', data),
+  addContactDetail: (data: AddContactDetailInput): Promise<AddContactDetailResult> =>
+    ipcRenderer.invoke('contacts:add-detail', data),
   deleteContact: (id: string): Promise<void> => ipcRenderer.invoke('contacts:delete', id),
   listContactsForProject: (projectId: string): Promise<ProjectContactRow[]> =>
     ipcRenderer.invoke('contacts:list-for-project', projectId),
