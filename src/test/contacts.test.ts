@@ -280,6 +280,105 @@ describe('contacts:update', () => {
 // contacts:delete (#192)
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// contacts:update-notes and contacts:add-detail (the contact panel's in-place edits)
+// ---------------------------------------------------------------------------
+
+type AddResult = { ok: true } | { ok: false; reason: string };
+const addDetail = (data: Record<string, unknown>) => handlers.get('contacts:add-detail')!({}, data) as AddResult;
+const updatedAt = (id: string) => (testDb.prepare('SELECT updated_at FROM contacts WHERE id = ?').get(id) as { updated_at: number }).updated_at;
+const backdate = (id: string) => testDb.prepare('UPDATE contacts SET updated_at = 1 WHERE id = ?').run(id);
+
+describe('contacts:update-notes', () => {
+  it('saves only the notes, leaving every other detail alone, and marks the contact changed', async () => {
+    const id = insertContact(testDb, 'Alice Smith', { notes: 'old', emails: ['alice@example.com'], phones: ['+1 902 555 0148'], handles: [{ type: 'signal', handle: 'alice.01' }] });
+    backdate(id);
+
+    await handlers.get('contacts:update-notes')!({}, { contactId: id, notes: '  Met at the hearing.\nPrefers Signal.  ' });
+
+    const row = testDb.prepare('SELECT notes FROM contacts WHERE id = ?').get(id) as { notes: string };
+    expect(row.notes).toBe('Met at the hearing.\nPrefers Signal.');
+    expect(updatedAt(id)).toBeGreaterThan(1);
+    expect(testDb.prepare('SELECT COUNT(*) AS n FROM contact_emails WHERE contact_id = ?').get(id)).toEqual({ n: 1 });
+    expect(testDb.prepare('SELECT COUNT(*) AS n FROM contact_phones WHERE contact_id = ?').get(id)).toEqual({ n: 1 });
+    expect(testDb.prepare('SELECT COUNT(*) AS n FROM contact_handles WHERE contact_id = ?').get(id)).toEqual({ n: 1 });
+  });
+
+  it('stores blank notes as none', async () => {
+    const id = insertContact(testDb, 'Alice Smith', { notes: 'old' });
+    await handlers.get('contacts:update-notes')!({}, { contactId: id, notes: '   ' });
+    expect(testDb.prepare('SELECT notes FROM contacts WHERE id = ?').get(id)).toEqual({ notes: null });
+  });
+
+  it('throws for a contact that no longer exists', async () => {
+    await expect(async () => handlers.get('contacts:update-notes')!({}, { contactId: 'gone', notes: 'x' })).rejects.toThrow();
+  });
+});
+
+describe('contacts:add-detail', () => {
+  it('adds an email, lower-cased, after the existing ones, keeping the others', async () => {
+    const id = insertContact(testDb, 'Alice Smith', { emails: ['alice@example.com'] });
+    backdate(id);
+
+    expect(addDetail({ contactId: id, kind: 'email', value: ' Alice.Work@Example.COM ', label: ' work ' })).toEqual({ ok: true });
+
+    const rows = testDb.prepare('SELECT email, label, sort_order FROM contact_emails WHERE contact_id = ? ORDER BY sort_order').all(id);
+    expect(rows).toEqual([
+      { email: 'alice@example.com', label: null, sort_order: 0 },
+      { email: 'alice.work@example.com', label: 'work', sort_order: 1 },
+    ]);
+    expect(updatedAt(id)).toBeGreaterThan(1);
+  });
+
+  it('refuses an invalid email and one the contact already has', async () => {
+    const id = insertContact(testDb, 'Alice Smith', { emails: ['alice@example.com'] });
+    expect(addDetail({ contactId: id, kind: 'email', value: 'not-an-email' })).toEqual({ ok: false, reason: 'invalid' });
+    expect(addDetail({ contactId: id, kind: 'email', value: 'ALICE@example.com' })).toEqual({ ok: false, reason: 'duplicate' });
+    expect(testDb.prepare('SELECT COUNT(*) AS n FROM contact_emails WHERE contact_id = ?').get(id)).toEqual({ n: 1 });
+  });
+
+  it('formats a phone number for the reporter’s country and spots the same number written differently', async () => {
+    const id = insertContact(testDb, 'Alice Smith');
+    expect(addDetail({ contactId: id, kind: 'phone', value: '(902) 555-0148', label: 'cell' })).toEqual({ ok: true });
+    expect(testDb.prepare('SELECT phone, label FROM contact_phones WHERE contact_id = ?').get(id)).toEqual({ phone: '+1 902 555 0148', label: 'cell' });
+
+    expect(addDetail({ contactId: id, kind: 'phone', value: '+1 902-555-0148' })).toEqual({ ok: false, reason: 'duplicate' });
+    expect(addDetail({ contactId: id, kind: 'phone', value: '12' })).toEqual({ ok: false, reason: 'invalid' });
+  });
+
+  it('adds a messaging handle, refusing an empty one or one it already has', async () => {
+    const id = insertContact(testDb, 'Alice Smith');
+    expect(addDetail({ contactId: id, kind: 'handle', handleType: 'signal', value: ' alice.01 ' })).toEqual({ ok: true });
+    expect(testDb.prepare('SELECT type, handle FROM contact_handles WHERE contact_id = ?').get(id)).toEqual({ type: 'signal', handle: 'alice.01' });
+    expect(addDetail({ contactId: id, kind: 'handle', handleType: 'signal', value: 'alice.01' })).toEqual({ ok: false, reason: 'duplicate' });
+    // The same handle on another app is a different detail.
+    expect(addDetail({ contactId: id, kind: 'handle', handleType: 'telegram', value: 'alice.01' })).toEqual({ ok: true });
+    expect(addDetail({ contactId: id, kind: 'handle', handleType: 'signal', value: '  ' })).toEqual({ ok: false, reason: 'invalid' });
+    expect(addDetail({ contactId: id, kind: 'handle', handleType: 'carrier-pigeon', value: 'x' })).toEqual({ ok: false, reason: 'invalid' });
+  });
+
+  it('adds links, keeping a label only on "other" ones, and refuses bad or repeated URLs', async () => {
+    const id = insertContact(testDb, 'Alice Smith');
+    testDb.prepare('UPDATE users SET wayback_enabled = 0 WHERE id = 1').run();
+    expect(addDetail({ contactId: id, kind: 'link', linkType: 'linkedin', value: 'https://linkedin.com/in/alice', label: 'ignored' })).toEqual({ ok: true });
+    expect(addDetail({ contactId: id, kind: 'link', linkType: 'other', value: 'https://bsky.app/profile/alice', label: 'Bluesky' })).toEqual({ ok: true });
+    expect(addDetail({ contactId: id, kind: 'link', linkType: 'website', value: 'linkedin.com/in/alice' })).toEqual({ ok: false, reason: 'invalid' });
+    // One URL per contact, whatever type it was filed under.
+    expect(addDetail({ contactId: id, kind: 'link', linkType: 'website', value: 'https://linkedin.com/in/alice' })).toEqual({ ok: false, reason: 'duplicate' });
+    expect(addDetail({ contactId: id, kind: 'link', linkType: 'myspace', value: 'https://example.com' })).toEqual({ ok: false, reason: 'invalid' });
+
+    const rows = testDb.prepare('SELECT type, label, url, sort_order FROM contact_links WHERE contact_id = ? ORDER BY sort_order').all(id);
+    expect(rows).toEqual([
+      { type: 'linkedin', label: null, url: 'https://linkedin.com/in/alice', sort_order: 0 },
+      { type: 'other', label: 'Bluesky', url: 'https://bsky.app/profile/alice', sort_order: 1 },
+    ]);
+  });
+
+  it('reports a contact that no longer exists', async () => {
+    expect(addDetail({ contactId: 'gone', kind: 'email', value: 'a@example.com' })).toEqual({ ok: false, reason: 'not_found' });
+  });
+});
+
 describe('contacts:delete', () => {
   it('deletes the contact', async () => {
     const id = insertContact(testDb, 'Delete Me');

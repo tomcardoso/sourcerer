@@ -5,6 +5,7 @@ import {
   sanitizeOtherLabel,
   OTHER_LABEL_MAX,
   findDuplicates,
+  suggestDetailType,
 } from '../renderer/src/contacts/contactValidation';
 
 describe('hasDisallowedPhoneChars', () => {
@@ -109,5 +110,43 @@ describe('findDuplicates', () => {
   it('is case-sensitive', () => {
     const dupes = findDuplicates(['foo@example.com', 'FOO@EXAMPLE.COM']);
     expect(dupes.size).toBe(0);
+  });
+});
+
+describe('suggestDetailType', () => {
+  it('spots email addresses', () => {
+    expect(suggestDetailType(' m.okafor@example.com ')).toBe('email');
+  });
+
+  it('spots social profile links by their site, with or without www or a scheme', () => {
+    expect(suggestDetailType('https://www.linkedin.com/in/alice')).toBe('link-linkedin');
+    expect(suggestDetailType('linkedin.com/in/alice')).toBe('link-linkedin');
+    expect(suggestDetailType('https://x.com/alice')).toBe('link-x');
+    expect(suggestDetailType('https://twitter.com/alice')).toBe('link-x');
+    expect(suggestDetailType('https://www.instagram.com/alice')).toBe('link-instagram');
+    expect(suggestDetailType('https://m.facebook.com/alice')).toBe('link-facebook');
+  });
+
+  it('takes any other web address for a website', () => {
+    expect(suggestDetailType('https://example.org/about')).toBe('link-website');
+    expect(suggestDetailType('www.example.org')).toBe('link-website');
+  });
+
+  it('does not mistake look-alike sites for social ones', () => {
+    expect(suggestDetailType('https://notlinkedin.com/in/alice')).toBe('link-website');
+    expect(suggestDetailType('https://box.com/alice')).toBe('link-website');
+  });
+
+  it('spots phone numbers of seven digits or more', () => {
+    expect(suggestDetailType('+1 (902) 555-0148')).toBe('phone');
+    expect(suggestDetailType('555-0148')).toBe('phone');
+    expect(suggestDetailType('555-01')).toBeNull();
+  });
+
+  it('leaves usernames, bare domains and empty values alone', () => {
+    expect(suggestDetailType('alice.01')).toBeNull();
+    expect(suggestDetailType('@alice')).toBeNull();
+    expect(suggestDetailType('example.org')).toBeNull();
+    expect(suggestDetailType('   ')).toBeNull();
   });
 });

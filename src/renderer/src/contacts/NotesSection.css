@@ -1,0 +1,62 @@
+.notes-section-label {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.notes-section-label .notes-edit-btn {
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  padding: 0;
+}
+
+.notes-section-input {
+  display: block;
+  font-size: 14px;
+}
+
+.notes-section-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.notes-section-keys {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+}
+
+.notes-section-error {
+  margin-top: 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--color-danger);
+}
+
+/* An empty section's prompt: looks like dim text, works as a button. */
+.notes-section-empty {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: none;
+  text-align: left;
+  font-family: var(--font-serif);
+  font-size: 14px;
+  font-style: italic;
+  line-height: 1.55;
+  color: var(--color-text-dim);
+  cursor: text;
+}
+
+.notes-section-empty:hover {
+  color: var(--color-text-muted);
+}

@@ -208,6 +208,21 @@ export interface UpdateContactInput {
   handles?: ContactHandleInput[];
 }
 
+/**
+ * One email, phone number, messaging handle or link added to a contact on its own, from the
+ * contact panel's "Add detail" row, without resending (and so rewriting) the rest of the contact.
+ */
+export type AddContactDetailInput =
+  | { contactId: string; kind: 'email'; value: string; label?: string }
+  | { contactId: string; kind: 'phone'; value: string; label?: string }
+  | { contactId: string; kind: 'handle'; handleType: ContactHandleType; value: string }
+  | { contactId: string; kind: 'link'; linkType: ContactLinkInput['type']; value: string; label?: string };
+
+/** `invalid`: not a valid email, phone number or URL, or empty. `duplicate`: the contact already has it. */
+export type AddContactDetailResult =
+  | { ok: true }
+  | { ok: false; reason: 'invalid' | 'duplicate' | 'not_found' };
+
 export interface UpdateMembershipInput {
   membershipId: string;
   status?: string | null;

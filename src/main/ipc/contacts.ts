@@ -12,6 +12,8 @@ import type {
   ContactDetail,
   CreateContactInput,
   UpdateContactInput,
+  AddContactDetailInput,
+  AddContactDetailResult,
   UpdateMembershipInput,
   ContactEmail,
   ContactPhone,
@@ -157,6 +159,9 @@ export function broadcastContactsChanged(): void {
     win.webContents.send('contacts:changed');
   }
 }
+
+const HANDLE_TYPES = new Set<string>(['signal', 'whatsapp', 'telegram', 'other']);
+const LINK_TYPES = new Set<string>(['linkedin', 'x', 'instagram', 'facebook', 'website', 'other']);
 
 export function registerContactHandlers(): void {
   ipcMain.handle('contacts:list', (): ContactListItem[] => {
@@ -570,6 +575,72 @@ export function registerContactHandlers(): void {
       }
     }
     broadcastContactsChanged();
+  });
+
+  // Saves only the notes, for the contact panel's in-place notes editor. contacts:update rewrites
+  // every email, phone, link and handle from what it's sent, so it can't be used for one field.
+  ipcMain.handle('contacts:update-notes', (_, { contactId, notes }: { contactId: string; notes: string }): void => {
+    if (typeof notes !== 'string') throw new Error('notes must be a string');
+    const now = Math.floor(Date.now() / 1000);
+    const { changes } = stmt(getDatabase(), 'UPDATE contacts SET notes = ?, updated_at = ? WHERE id = ?')
+      .run(notes.trim() || null, now, contactId);
+    if (changes === 0) throw new Error('Contact not found');
+    broadcastContactsChanged();
+  });
+
+  // Adds one email, phone number, messaging handle or link to a contact, from the contact panel's
+  // "Add detail" row. Values are cleaned up and checked as contacts:update does, and one the
+  // contact already has is refused rather than silently dropped.
+  ipcMain.handle('contacts:add-detail', (_, data: AddContactDetailInput): AddContactDetailResult => {
+    const db = getDatabase();
+    if (!stmt(db, 'SELECT 1 FROM contacts WHERE id = ?').get(data.contactId)) return { ok: false, reason: 'not_found' };
+    const { phone_country, wayback_enabled } = stmt(db, 'SELECT phone_country, wayback_enabled FROM users WHERE id = 1').get() as { phone_country: string; wayback_enabled: number };
+    const now = Math.floor(Date.now() / 1000);
+    const raw = typeof data.value === 'string' ? data.value.trim() : '';
+    const rawLabel = 'label' in data ? data.label : undefined;
+    const label = (typeof rawLabel === 'string' ? rawLabel.trim() : '') || null;
+    const nextSort = (table: string): number =>
+      ((stmt(db, `SELECT MAX(sort_order) AS m FROM ${table} WHERE contact_id = ?`).get(data.contactId) as { m: number | null }).m ?? -1) + 1;
+
+    let insert: () => void;
+    let archiveUrl: string | null = null;
+    if (data.kind === 'email') {
+      if (!validateEmail(raw)) return { ok: false, reason: 'invalid' };
+      const email = normalizeEmail(raw);
+      if (stmt(db, 'SELECT 1 FROM contact_emails WHERE contact_id = ? AND email = ?').get(data.contactId, email)) return { ok: false, reason: 'duplicate' };
+      insert = () => stmt(db, 'INSERT INTO contact_emails (id, contact_id, email, label, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(uuidv4(), data.contactId, email, label, nextSort('contact_emails'), now);
+    } else if (data.kind === 'phone') {
+      const phone = normalizePhone(raw, phone_country);
+      if (!phone) return { ok: false, reason: 'invalid' };
+      if (stmt(db, 'SELECT 1 FROM contact_phones WHERE contact_id = ? AND phone = ?').get(data.contactId, phone)) return { ok: false, reason: 'duplicate' };
+      insert = () => stmt(db, 'INSERT INTO contact_phones (id, contact_id, phone, label, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(uuidv4(), data.contactId, phone, label, nextSort('contact_phones'), now);
+    } else if (data.kind === 'handle') {
+      if (!raw || !HANDLE_TYPES.has(data.handleType)) return { ok: false, reason: 'invalid' };
+      if (stmt(db, 'SELECT 1 FROM contact_handles WHERE contact_id = ? AND type = ? AND handle = ?').get(data.contactId, data.handleType, raw)) return { ok: false, reason: 'duplicate' };
+      insert = () => stmt(db, 'INSERT INTO contact_handles (id, contact_id, type, handle, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(uuidv4(), data.contactId, data.handleType, raw, nextSort('contact_handles'), now);
+    } else if (data.kind === 'link') {
+      if (!LINK_TYPES.has(data.linkType) || !validateUrl(raw)) return { ok: false, reason: 'invalid' };
+      // One URL per contact whatever its type, as the table's unique index has it.
+      if (stmt(db, 'SELECT 1 FROM contact_links WHERE contact_id = ? AND url = ?').get(data.contactId, raw)) return { ok: false, reason: 'duplicate' };
+      insert = () => stmt(db, 'INSERT INTO contact_links (id, contact_id, type, label, url, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(uuidv4(), data.contactId, data.linkType, data.linkType === 'other' ? label : null, raw, nextSort('contact_links'), now);
+      if (data.linkType === 'website') archiveUrl = raw;
+    } else {
+      return { ok: false, reason: 'invalid' };
+    }
+
+    db.transaction(() => {
+      insert();
+      stmt(db, 'UPDATE contacts SET updated_at = ? WHERE id = ?').run(now, data.contactId);
+    })();
+
+    if (data.kind === 'email' || data.kind === 'phone') runDedupScan();
+    if (archiveUrl && wayback_enabled) triggerWaybackSave(data.contactId, archiveUrl).catch(() => {});
+    broadcastContactsChanged();
+    return { ok: true };
   });
 
   ipcMain.handle('memberships:update', (_, data: UpdateMembershipInput): void => {

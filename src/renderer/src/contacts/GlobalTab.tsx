@@ -8,7 +8,8 @@ import { isGoogleAlertUrl } from './contactValidation';
 import RssAlertPanel from './RssAlertPanel';
 import ScreenshotPanel from './ScreenshotPanel';
 import TagsSection from './TagsSection';
-import { linkifyText } from '../utils/linkify';
+import NotesSection from './NotesSection';
+import QuickAddDetail from './QuickAddDetail';
 import { HANDLE_TYPES, HANDLE_META } from './handleMeta';
 import type { HandleType } from './handleMeta';
 import './AddContactModal.css';
@@ -20,17 +21,13 @@ interface Props {
   onRefresh: () => void;
   onMembershipChanged: () => void;
   onDeleted: (id: string) => void;
-  onEditingChange?: (editing: boolean) => void;
+  /** Whether the full edit form is open. The drawer owns this, so its header can open the form. */
+  editing: boolean;
+  onEditingChange: (editing: boolean) => void;
   user?: User | null;
 }
 
-export default function GlobalTab({ contact, allProjects, onRefresh, onMembershipChanged, onDeleted, onEditingChange, user }: Props) {
-  const [editing, setEditing] = useState(false);
-
-  function setEditingAndNotify(value: boolean) {
-    setEditing(value);
-    onEditingChange?.(value);
-  }
+export default function GlobalTab({ contact, allProjects, onRefresh, onMembershipChanged, onDeleted, editing, onEditingChange, user }: Props) {
 
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [addingToProject, setAddingToProject] = useState('');
@@ -75,11 +72,11 @@ export default function GlobalTab({ contact, allProjects, onRefresh, onMembershi
 
   // Switching to the Project tab unmounts this one mid-edit; tell the drawer editing has ended
   // so Escape closes it again.
-  useEffect(() => () => onEditingChange?.(false), []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => onEditingChange(false), []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Reset edit mode when contact changes
+  // Another contact starts without a half-typed feed. (The drawer closes the edit form itself;
+  // doing it here too would close a form opened from the header as this tab mounts.)
   useEffect(() => {
-    setEditingAndNotify(false);
     setNewRssUrl('');
   }, [contact.id]);
 
@@ -147,9 +144,9 @@ export default function GlobalTab({ contact, allProjects, onRefresh, onMembershi
         onSaved={() => {
           window.sourcerer.listAlertRss(contact.id).then(setAlertRssList);
           onRefresh();
-          setEditingAndNotify(false);
+          onEditingChange(false);
         }}
-        onCancel={() => setEditingAndNotify(false)}
+        onCancel={() => onEditingChange(false)}
       />
     );
   }
@@ -162,6 +159,8 @@ export default function GlobalTab({ contact, allProjects, onRefresh, onMembershi
 
   return (
     <div className="detail-body">
+
+      <QuickAddDetail key={contact.id} contact={contact} onAdded={onRefresh} />
 
       {contact.dob && (
         <div className="detail-section">
@@ -252,12 +251,12 @@ export default function GlobalTab({ contact, allProjects, onRefresh, onMembershi
         </div>
       )}
 
-      {contact.notes && (
-        <div className="detail-section">
-          <div className="detail-section-label">Notes</div>
-          <p className="detail-notes">{linkifyText(contact.notes ?? '')}</p>
-        </div>
-      )}
+      <NotesSection
+        contactId={contact.id}
+        contactName={contact.name}
+        notes={contact.notes}
+        onSaved={onRefresh}
+      />
 
       <TagsSection
         contactId={contact.id}
@@ -373,7 +372,6 @@ export default function GlobalTab({ contact, allProjects, onRefresh, onMembershi
               >
                 ↓ vCard
               </Button>
-              <Button variant="secondary" size="sm" onClick={() => setEditingAndNotify(true)}>Edit</Button>
             </div>
             <Button variant="danger-outline" size="sm" onClick={() => setConfirmDelete(true)}>
               Delete contact
