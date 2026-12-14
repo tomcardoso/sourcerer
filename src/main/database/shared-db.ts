@@ -144,6 +144,15 @@ export function openSharedDb(
   return db;
 }
 
+/**
+ * Opens a shared project file without caching the connection, for one-off reads
+ * such as merging a cloud provider's conflicted copy. Throws when the key does
+ * not decrypt the file. The caller closes the connection.
+ */
+export function openSharedDbFile(filePath: string, keyHex: string): Database.Database {
+  return openRaw(filePath, keyHex);
+}
+
 export function getSharedDb(projectId: string): Database.Database | undefined {
   return connections.get(projectId);
 }
