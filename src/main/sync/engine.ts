@@ -16,7 +16,9 @@
  *      it never merges. Two people writing inside one upload window produce a
  *      provider-level "conflicted copy" sitting next to the real file, and the
  *      losing side's writes are not in the file this engine later reads.
- *      See #436 for conflicted-copy handling.
+ *      The poller merges conflicted copies it can find back in before
+ *      deleting them (mergeConflictCopies, #493), but only copies that
+ *      reach this machine as files, and only by the LWW rules below.
  *   2. LWW compares wall-clock timestamps from DIFFERENT machines. A client
  *      with a skewed clock resolves conflicts "backwards" — its stale write
  *      beats a genuinely newer one. Second granularity also means ties are

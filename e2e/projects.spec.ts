@@ -1,7 +1,8 @@
 // Projects: what's in one survives a restart, editing, archiving and deleting one, exporting it,
-// and sharing one between two reporters through a shared file, each in their own app.
+// sharing one between two reporters through a shared file, each in their own app, and
+// recovering the changes in a cloud provider's conflicted copy of that file.
 
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   addContact, answerFileDialog, createProject, createVault, expect, openContact, projectInSidebar,
@@ -118,7 +119,10 @@ async function syncProject(s: Sourcerer, name: string): Promise<void> {
   await expect(s.page.locator('.sync-error-banner')).toHaveCount(0);
 }
 
-test('two reporters share a project through a shared file', async ({ launch, home, newHome }) => {
+/** Alex shares "Harbour Desk" through a file in a synced folder, and Sam joins it from their own app. */
+async function shareBetweenTwo(
+  launch: (home?: string) => Promise<Sourcerer>, home: string, newHome: () => string,
+): Promise<{ alex: Sourcerer; sam: Sourcerer; sharedFile: string }> {
   // The shared file sits in a folder both "computers" can reach, as a synced folder would.
   const sharedFile = join(home, 'Shared Folder', 'harbour-desk.sourcerer');
   mkdirSync(dirname(sharedFile));
@@ -155,6 +159,11 @@ test('two reporters share a project through a shared file', async ({ launch, hom
 
   await projectInSidebar(sam.page, 'Harbour Desk').click();
   await expect(sam.page.locator('tr', { hasText: 'Cordelia Fenwick' })).toBeVisible({ timeout: 30_000 });
+  return { alex, sam, sharedFile };
+}
+
+test('two reporters share a project through a shared file', async ({ launch, home, newHome }) => {
+  const { alex, sam } = await shareBetweenTwo(launch, home, newHome);
 
   // And what the second reporter adds reaches the first.
   await addContact(sam.page, 'Percival Amsel', { projects: ['Harbour Desk'] });
@@ -162,6 +171,33 @@ test('two reporters share a project through a shared file', async ({ launch, hom
   await syncProject(sam, 'Harbour Desk');
   await syncProject(alex, 'Harbour Desk');
   await expect(alex.page.locator('tr', { hasText: 'Percival Amsel' })).toBeVisible({ timeout: 30_000 });
+});
+
+test("a conflicted copy's changes reach the shared project, whoever finds it", async ({ launch, home, newHome }) => {
+  const { alex, sam, sharedFile } = await shareBetweenTwo(launch, home, newHome);
+
+  // Both reporters save within one upload window. Sam's sync writes the file first…
+  const beforeEither = `${sharedFile}.before`;
+  copyFileSync(sharedFile, beforeEither);
+  await addContact(sam.page, 'Ottoline Brandt', { projects: ['Harbour Desk'] });
+  await sam.page.keyboard.press('Escape');
+  await syncProject(sam, 'Harbour Desk');
+  // …but the provider keeps Alex's version and sets Sam's aside, as Dropbox does.
+  const copy = join(dirname(sharedFile), "harbour-desk (Sam Okoye's conflicted copy 2026-12-14).sourcerer");
+  renameSync(sharedFile, copy);
+  renameSync(beforeEither, sharedFile);
+
+  // Alex's machine finds the copy first: Sam's contact is merged in and the copy goes.
+  await addContact(alex.page, 'Ignatius Pell', { projects: ['Harbour Desk'] });
+  await alex.page.keyboard.press('Escape');
+  await syncProject(alex, 'Harbour Desk');
+  expect(existsSync(copy)).toBe(false);
+  await expect(alex.page.locator('tr', { hasText: 'Ottoline Brandt' })).toBeVisible({ timeout: 30_000 });
+
+  // Sam never sees the copy, and still ends up with both.
+  await syncProject(sam, 'Harbour Desk');
+  await expect(sam.page.locator('tr', { hasText: 'Ignatius Pell' })).toBeVisible({ timeout: 30_000 });
+  await expect(sam.page.locator('tr', { hasText: 'Ottoline Brandt' })).toBeVisible();
 });
 
 test('a local project can be turned into a shared one', async ({ launch, home }) => {
