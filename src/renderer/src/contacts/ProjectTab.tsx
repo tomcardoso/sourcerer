@@ -784,6 +784,7 @@ export default function ProjectTab({ contact, statusOptions, priorityOptions, on
     setLocalStatus(value);
     await membershipUpdate({ status: value });
     onMembershipUpdated();
+    setReminderRefresh((t) => t + 1);
   }
 
   async function handlePriorityChange(value: string) {

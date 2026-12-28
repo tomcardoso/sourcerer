@@ -1,6 +1,6 @@
 # Sourcerer
 
-Source and contact management for journalists and researchers — local-first, encrypted, no cloud.
+Source and contact management for journalists and researchers — local-first, encrypted, with no accounts and no Sourcerer server.
 
 [![Latest release](https://img.shields.io/github/v/release/tomcardoso/sourcerer?label=version&color=4b5563)](https://github.com/tomcardoso/sourcerer/releases/latest)
 [![Build](https://img.shields.io/github/actions/workflow/status/tomcardoso/sourcerer/ci.yml?label=build)](https://github.com/tomcardoso/sourcerer/actions/workflows/ci.yml)
@@ -52,7 +52,7 @@ A browser extension (Chrome and Firefox) captures full-page screenshots from any
 - Priority levels: Critical, High, Medium, Low, Monitor-only — each with a fixed reminder interval
 - Status workflow: Not yet contacted → Contacted, no reply → In dialogue → Interview arranged → Interviewed (off/on-record) → Declined / Declined, door open / Referred to comms / Ghosted / Do not contact
 - Interaction log per source per project
-- Automatic reminder notifications per priority level; manual reminders with due dates and notes
+- Automatic reminder notifications per priority level, except for sources marked Do not contact or Declined; manual reminders with due dates and notes
 
 **Alerts**
 - Google Alerts monitoring per contact; new mentions surfaced in the Mentions view
@@ -62,7 +62,7 @@ A browser extension (Chrome and Firefox) captures full-page screenshots from any
 - AES-256 encryption via SQLCipher; master password derived with Argon2id
 - Portable vault: a self-contained `.sourcerer` bundle (database, key file, screenshots) that you can store anywhere — local drive, external drive, or cloud-synced folder
 - Auto-lock on idle (configurable timeout)
-- Redaction mode (Ctrl+Shift+R) blurs all contact details, names, and notes on screen
+- Redaction mode (Ctrl+Shift+R) blurs names, contact details and notes in the contact list and contact panel
 - Panic wipe: destroys the database and key material immediately
 - Encrypted backup and restore; configurable auto-backup
 
@@ -159,7 +159,7 @@ The exported file is a standard unencrypted SQLite database. Delete it when you'
 
 ## Security notes
 
-- No network requests are made except: user-configured Google Alerts feeds, update checks against GitHub releases (installed builds only), optional Wayback Machine saves (requires Archive.org S3 API keys configured in Settings), and the local HTTP server that receives screenshots from the browser extension (localhost only, one-time token auth).
+- No network requests are made except: user-configured Google Alerts feeds, update checks against GitHub releases (installed builds only), optional Wayback Machine saves (requires Archive.org S3 API keys configured in Settings), a spell-check dictionary download from Google on Windows and Linux, and the local HTTP server that receives screenshots from the browser extension (localhost only, one-time token auth).
 - The master password cannot be recovered. Use a passphrase — four random words are easier to remember and just as strong as a complex string.
 - The browser extension communicates only with localhost and requires explicit one-time approval in the app.
 - **Sourcerer has not yet had an independent third-party security audit.** The encryption relies on standard, well-reviewed primitives (SQLCipher, Argon2id) rather than anything custom, and the source is open for inspection — but no external reviewer has examined the implementation. An external review has been applied for. See [security.html](https://tomcardoso.github.io/sourcerer/security.html) for the full picture.

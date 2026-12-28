@@ -7,6 +7,28 @@ import { broadcastRemindersChanged } from '../ipc/reminders';
 // Cleared on unlock so every session gets a fresh check.
 const notifiedThisSession = new Set<string>();
 
+// Sources with one of these statuses have refused contact, so Sourcerer never prompts the reporter
+// to reach out to them. Reminders the reporter sets by hand still apply.
+const NO_OUTREACH_STATUSES = ['Declined', 'Do not contact'];
+const NO_OUTREACH_PLACEHOLDERS = NO_OUTREACH_STATUSES.map(() => '?').join(', ');
+
+/**
+ * Deletes the automatic outreach reminders of sources who have refused contact. Returns whether
+ * there were any, so callers can broadcast the change.
+ */
+export function clearRefusedOutreachReminders(): boolean {
+  const { changes } = getDatabase()
+    .prepare(
+      `DELETE FROM reminders
+       WHERE is_auto_outreach = 1
+         AND membership_id IN (
+           SELECT id FROM project_memberships WHERE status IN (${NO_OUTREACH_PLACEHOLDERS})
+         )`,
+    )
+    .run(...NO_OUTREACH_STATUSES);
+  return changes > 0;
+}
+
 interface OutreachRow {
   membership_id: string;
   contact_id: string;
@@ -29,10 +51,17 @@ export function checkOutreachReminders(): void {
   if (!isDatabaseOpen()) return;
   const db = getDatabase();
 
+  // A status can also change through sync, so clear these on every check, and even when outreach
+  // reminders are switched off, since ones already created stay listed.
+  let remindersChanged = clearRefusedOutreachReminders();
+
   const user = db
     .prepare('SELECT outreach_reminders_enabled, outreach_require_interaction FROM users WHERE id = 1')
     .get() as { outreach_reminders_enabled: number; outreach_require_interaction: number } | undefined;
-  if (!user?.outreach_reminders_enabled) return;
+  if (!user?.outreach_reminders_enabled) {
+    if (remindersChanged) broadcastRemindersChanged();
+    return;
+  }
 
   const now = Math.floor(Date.now() / 1000);
 
@@ -56,11 +85,10 @@ export function checkOutreachReminders(): void {
          AND COALESCE(pm.outreach_interval_days, po.outreach_interval_days) IS NOT NULL
          AND pm.reporter_email = (SELECT email FROM users WHERE id = 1)
          AND p.is_archived = 0
+         AND (pm.status IS NULL OR pm.status NOT IN (${NO_OUTREACH_PLACEHOLDERS}))
        GROUP BY pm.id`,
     )
-    .all() as OutreachRow[];
-
-  let remindersChanged = false;
+    .all(...NO_OUTREACH_STATUSES) as OutreachRow[];
 
   for (const row of rows) {
     if (user.outreach_require_interaction && row.last_contacted === null) continue;

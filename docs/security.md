@@ -84,15 +84,16 @@ Sourcerer makes **no telemetry or analytics requests of any kind**. There are no
 
 The only outbound network connections the app initiates are:
 
-- **Google Alerts feeds** — only for the Google Alerts or Google News RSS feeds you have attached to a contact. Sourcerer fetches them from Google while the app is unlocked.
+- **Google Alerts feeds** — only for the RSS feeds attached to your contacts, including any a collaborator attached in a shared project. Sourcerer fetches them from Google while the app is unlocked.
 - **Wayback Machine API** — only when you add or update a contact's website URL and the Wayback Machine setting is enabled.
 - **Update checks** — about 10 seconds after launch, and whenever you choose **Help → Check for Updates…**, an installed copy of the app asks GitHub whether a newer release of Sourcerer exists. The check sends no data about you or your contacts, and an update is downloaded only if you choose to.
+- **Spelling dictionary** — on Windows and Linux, Electron (the framework Sourcerer is built on) downloads a spell-check dictionary from Google. The text you type is not sent. macOS uses its own spell checker.
 
 There are no other outbound connections. The app does not communicate with any Sourcerer-operated server.
 
 ## Local HTTP server
 
-When Sourcerer is running and unlocked, it starts a small HTTP server bound to `127.0.0.1:27371`. This server powers two features:
+While Sourcerer is running, it runs a small HTTP server bound to `127.0.0.1:27371`. While the app is locked, the server gives out no contact or reminder data. It powers two features:
 
 - **Browser extension** — the extension sends screenshots and reads contact data through this server
 - **Calendar feed** — reminders can be subscribed to by any local calendar app (Apple Calendar, Outlook, Thunderbird, and others) via an `http://localhost` URL, accessible only on this machine
@@ -105,7 +106,7 @@ Before the browser extension can connect, you must explicitly approve it in the 
 
 ### Calendar token
 
-The calendar feed URL includes a persistent token. Anyone with this URL can read your upcoming reminders (but not your contacts, notes, or any other data). If you believe the URL has been compromised, regenerate the token from Settings — the old URL will immediately stop working.
+The calendar feed URL includes a persistent token. Anyone on this computer who has the URL can read your reminders while the app is unlocked, including the contact's name, the project's name and any note on each one. Calendar apps that subscribe keep their own copy, outside the encrypted vault. If you believe the URL has been compromised, regenerate the token from Settings — the old URL will immediately stop working.
 
 ### CORS
 
@@ -113,15 +114,15 @@ CORS headers are only set when the request includes an `Origin` or `Referer` hea
 
 ## Panic wipe
 
-The panic wipe is a two-step, irreversible destruction of all Sourcerer data on the machine. Clicking the button reveals a confirmation step that requires you to type **WIPE** before anything is deleted. It then deletes:
+The panic wipe is a two-step, irreversible destruction of your vault. Clicking the button reveals a confirmation step that requires you to type **WIPE** before anything is deleted. It then deletes:
 
 - The encrypted database file
 - The salt file
 - All screenshots stored by the browser extension
 
-Files are overwritten before deletion where possible, making forensic recovery harder (though not impossible on SSDs, which manage writes at the firmware level).
+The database and salt file are overwritten before deletion where possible, making forensic recovery harder (though not impossible on SSDs, which manage writes at the firmware level).
 
-> **Panic wipe has no undo.** Once you confirm by typing WIPE, data is gone immediately. Backups stored elsewhere are not affected — the backup file is self-contained and can be restored using only your password.
+> **Panic wipe has no undo.** Once you confirm by typing WIPE, data is gone immediately. It does not delete backups (including automatic ones), shared project files, exported files or your calendar app's copy of your reminders. A backup file is self-contained and can still be restored using only your password.
 
 ## Shared projects
 
@@ -137,12 +138,12 @@ A shared file holds only the contacts that are in the project: their details, st
 
 ## Backups
 
-Backup files produced by Sourcerer are AES-256-GCM encrypted bundles. They contain the database and its salt, compressed and encrypted with a key derived from your password using Argon2id. Anyone who obtains the file still needs the correct password to open it.
+Backup files produced by Sourcerer are AES-256-GCM encrypted bundles. They contain the database, its salt and your screenshots, compressed and encrypted with a key derived from your password using Argon2id. Anyone who obtains the file still needs the correct password to open it.
 
 A few things to keep in mind:
 
 - The backup uses the password that was active _at the time the backup was made_. If you change your password after taking a backup, the backup can still only be opened with the old password.
-- Sourcerer validates the backup file before restoring it, to guard against accidental selection of the wrong file. Files larger than 250 MB are rejected.
+- Sourcerer validates the backup file before restoring it, to guard against accidental selection of the wrong file. Files larger than 512 MB are rejected.
 - The backup is self-contained — the database salt is embedded inside the encrypted backup file. You do not need to keep a separate copy of `sourcerer.salt` to restore from a backup.
 
 For maximum safety, store backups on encrypted media separate from the main machine.
