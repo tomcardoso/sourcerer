@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import Database from 'better-sqlite3-multiple-ciphers';
 import { v4 as uuidv4 } from 'uuid';
 import { SHARED_SCHEMA_SQL } from '../main/database/shared-schema';
-import { syncProject, writeTombstone } from '../main/sync/engine';
+import { syncProject, writeContactRemoval, writeTombstone } from '../main/sync/engine';
 import { createTestDb, insertProject, insertContact } from './vitest.setup';
 
 const NOW = Math.floor(Date.now() / 1000);
@@ -944,7 +944,7 @@ describe('sync_tombstones — propagation and resurrection prevention', () => {
     sharedInsertMembership(sharedDb, uuidv4(), contactId);
 
     const rowId = uuidv4();
-    localDb.prepare('INSERT INTO sync_tombstones (table_name, row_id, deleted_at) VALUES (?, ?, ?)').run('contact_tags', rowId, NOW);
+    localDb.prepare('INSERT INTO sync_tombstones (table_name, row_id, deleted_at) VALUES (?, ?, ?)').run('contact_emails', rowId, NOW);
 
     syncProject(localDb, sharedDb, projectId);
 
@@ -962,45 +962,11 @@ describe('sync_tombstones — propagation and resurrection prevention', () => {
     sharedInsertMembership(sharedDb, uuidv4(), contactId);
 
     const rowId = uuidv4();
-    sharedDb.prepare('INSERT INTO sync_tombstones (table_name, row_id, deleted_at) VALUES (?, ?, ?)').run('contact_tags', rowId, NOW);
+    sharedDb.prepare('INSERT INTO sync_tombstones (table_name, row_id, deleted_at) VALUES (?, ?, ?)').run('contact_emails', rowId, NOW);
 
     syncProject(localDb, sharedDb, projectId);
 
     expect(localDb.prepare('SELECT row_id FROM sync_tombstones WHERE row_id = ?').get(rowId)).toBeDefined();
-  });
-
-  it('deleted tag on client A is not resurrected on client B after sync', () => {
-    const sharedDb = createSharedDb();
-    const projectId = uuidv4();
-    const contactId = uuidv4();
-    const tagId = uuidv4();
-    const T0 = NOW - 200;
-
-    // Both clients start with the same contact + tag, already synced
-    const localA = createTestDb();
-    const localB = createTestDb();
-    for (const db of [localA, localB]) {
-      db.prepare('INSERT INTO projects (id, name, is_shared, created_at) VALUES (?, ?, 1, ?)').run(projectId, 'Shared', T0);
-      db.prepare('INSERT INTO contacts (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)').run(contactId, 'Alice', T0, T0);
-      db.prepare('INSERT INTO project_memberships (id, contact_id, project_id, reporter_email, reporter_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(uuidv4(), contactId, projectId, 'r@r.com', 'Reporter', T0, T0);
-      db.prepare('INSERT INTO contact_tags (id, contact_id, tag, created_at) VALUES (?, ?, ?, ?)').run(tagId, contactId, 'source', T0);
-    }
-    sharedDb.prepare('INSERT INTO contacts (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)').run(contactId, 'Alice', T0, T0);
-    sharedInsertMembership(sharedDb, uuidv4(), contactId);
-    sharedDb.prepare('INSERT INTO contact_tags (id, contact_id, tag, created_at) VALUES (?, ?, ?, ?)').run(tagId, contactId, 'source', T0);
-
-    // A removes the tag and writes a tombstone (simulates what contacts:remove-tag does)
-    localA.prepare('DELETE FROM contact_tags WHERE contact_id = ? AND tag = ?').run(contactId, 'source');
-    localA.prepare('UPDATE contacts SET updated_at = ? WHERE id = ?').run(NOW, contactId);
-    localA.prepare('INSERT INTO sync_tombstones (table_name, row_id, deleted_at) VALUES (?, ?, ?)').run('contact_tags', tagId, NOW);
-
-    // A syncs: pushes tombstone + updated contact to shared
-    expect(syncProject(localA, sharedDb, projectId).success).toBe(true);
-    expect((sharedDb.prepare('SELECT tag FROM contact_tags WHERE contact_id = ?').all(contactId) as { tag: string }[]).map((r) => r.tag)).not.toContain('source');
-
-    // B syncs: pulls A's changes including tombstone; tag must not be resurrected
-    expect(syncProject(localB, sharedDb, projectId).success).toBe(true);
-    expect((localB.prepare('SELECT tag FROM contact_tags WHERE contact_id = ?').all(contactId) as { tag: string }[]).map((r) => r.tag)).not.toContain('source');
   });
 
   it('shared row with a tombstoned ID is not resurrected (concurrent-edit order)', () => {
@@ -1089,11 +1055,11 @@ describe('sync_tombstones — propagation and resurrection prevention', () => {
     const freshRowId = uuidv4();
 
     // Stale tombstone (> 90 days old) in both DBs
-    localDb.prepare('INSERT INTO sync_tombstones (table_name, row_id, deleted_at) VALUES (?, ?, ?)').run('contact_tags', staleRowId, NOW - NINETY_ONE_DAYS);
-    sharedDb.prepare('INSERT INTO sync_tombstones (table_name, row_id, deleted_at) VALUES (?, ?, ?)').run('contact_tags', staleRowId, NOW - NINETY_ONE_DAYS);
+    localDb.prepare('INSERT INTO sync_tombstones (table_name, row_id, deleted_at) VALUES (?, ?, ?)').run('contact_emails', staleRowId, NOW - NINETY_ONE_DAYS);
+    sharedDb.prepare('INSERT INTO sync_tombstones (table_name, row_id, deleted_at) VALUES (?, ?, ?)').run('contact_emails', staleRowId, NOW - NINETY_ONE_DAYS);
 
     // Fresh tombstone (recent) in local — should survive
-    localDb.prepare('INSERT INTO sync_tombstones (table_name, row_id, deleted_at) VALUES (?, ?, ?)').run('contact_tags', freshRowId, NOW);
+    localDb.prepare('INSERT INTO sync_tombstones (table_name, row_id, deleted_at) VALUES (?, ?, ?)').run('contact_emails', freshRowId, NOW);
 
     syncProject(localDb, sharedDb, projectId);
 
@@ -1120,9 +1086,9 @@ describe('sync_tombstones — propagation and resurrection prevention', () => {
     const newerTs = NOW - 10;
 
     // Local has the older timestamp
-    localDb.prepare('INSERT INTO sync_tombstones (table_name, row_id, deleted_at) VALUES (?, ?, ?)').run('contact_tags', rowId, olderTs);
+    localDb.prepare('INSERT INTO sync_tombstones (table_name, row_id, deleted_at) VALUES (?, ?, ?)').run('contact_emails', rowId, olderTs);
     // Shared has a newer timestamp for the same row_id (simulates a late-syncing client)
-    sharedDb.prepare('INSERT INTO sync_tombstones (table_name, row_id, deleted_at) VALUES (?, ?, ?)').run('contact_tags', rowId, newerTs);
+    sharedDb.prepare('INSERT INTO sync_tombstones (table_name, row_id, deleted_at) VALUES (?, ?, ?)').run('contact_emails', rowId, newerTs);
 
     syncProject(localDb, sharedDb, projectId);
 
@@ -1141,13 +1107,12 @@ describe('sync_tombstones — propagation and resurrection prevention', () => {
 //
 // These simulate what the IPC handlers (contacts:delete, memberships:remove,
 // interaction-log:delete) do: tombstone + delete + clear push records in one
-// transaction, via writeTombstone.
+// transaction, via writeContactRemoval and writeTombstone.
 // ---------------------------------------------------------------------------
 
 function deleteContactLikeHandler(db: Database.Database, contactId: string, at: number): void {
   db.transaction(() => {
-    writeTombstone(db, 'contacts', contactId, at);
-    db.prepare("DELETE FROM sync_pushed WHERE table_name = 'contacts' AND row_id = ?").run(contactId);
+    writeContactRemoval(db, contactId, at);
     db.prepare('DELETE FROM contacts WHERE id = ?').run(contactId);
   })();
 }
@@ -1180,7 +1145,7 @@ describe('deletion propagation (#429)', () => {
     expect(sharedDb.prepare('SELECT id FROM contacts WHERE id = ?').get(contactId)).toBeUndefined();
   });
 
-  it('a contact deleted on client A is deleted on client B after B syncs', () => {
+  it('a contact deleted on client A leaves the project on client B, which keeps its own record', () => {
     const { sharedDb, projectId, localA, localB } = twoClientSetup();
     const contactId = insertContact(localA, 'Shared Sam', { emails: ['sam@example.com'] });
     localInsertMembership(localA, contactId, projectId);
@@ -1190,14 +1155,15 @@ describe('deletion propagation (#429)', () => {
     expect(syncProject(localB, sharedDb, projectId).success).toBe(true);
     expect(localB.prepare('SELECT id FROM contacts WHERE id = ?').get(contactId)).toBeDefined();
 
-    // A deletes + syncs; B syncs and must lose the contact
+    // A deletes + syncs; B syncs
     deleteContactLikeHandler(localA, contactId, NOW + 5);
     expect(syncProject(localA, sharedDb, projectId).success).toBe(true);
     expect(syncProject(localB, sharedDb, projectId).success).toBe(true);
-    expect(localB.prepare('SELECT id FROM contacts WHERE id = ?').get(contactId)).toBeUndefined();
+    expect(localB.prepare('SELECT id FROM project_memberships WHERE contact_id = ?').get(contactId)).toBeUndefined();
+    expect(localB.prepare('SELECT id FROM contacts WHERE id = ?').get(contactId)).toBeDefined();
   });
 
-  it('an edit newer than the delete revives the contact everywhere (LWW)', () => {
+  it('a change to the contact in the project newer than the delete keeps it there (LWW)', () => {
     const { sharedDb, projectId, localA, localB } = twoClientSetup();
     const contactId = insertContact(localA, 'Lazarus', { emails: ['laz@example.com'] });
     localInsertMembership(localA, contactId, projectId);
@@ -1210,6 +1176,7 @@ describe('deletion propagation (#429)', () => {
     deleteContactLikeHandler(localA, contactId, T1);
     expect(syncProject(localA, sharedDb, projectId).success).toBe(true);
     localB.prepare('UPDATE contacts SET name = ?, updated_at = ? WHERE id = ?').run('Lazarus Lives', T2, contactId);
+    localB.prepare('UPDATE project_memberships SET status = ?, updated_at = ? WHERE contact_id = ?').run('In dialogue', T2, contactId);
 
     // B syncs: its newer edit beats the tombstone; B keeps and re-pushes the contact
     expect(syncProject(localB, sharedDb, projectId).success).toBe(true);

@@ -32,7 +32,7 @@ import type {
   User,
 } from '@shared/types';
 import { loadDedupContacts, findDuplicatePairs, mergeContacts as mergeContactsDb, loadDismissedPairs, dismissPair } from '../dedup';
-import { writeTombstone } from '../sync/engine';
+import { writeContactRemoval, writeTombstone } from '../sync/engine';
 import type { DuplicatePair } from '@shared/types';
 
 let cachedPairs: DuplicatePair[] = [];
@@ -357,12 +357,10 @@ export function registerContactHandlers(): void {
     const screenshotPaths = (
       db.prepare('SELECT file_path FROM contact_screenshots WHERE contact_id = ?').all(id) as { file_path: string }[]
     ).map((r) => r.file_path);
-    // Tombstone + delete are one transaction so shared-project sync always sees
-    // the deletion; contacts never in a shared project just get a tombstone that
-    // ages out with the 90-day GC. contact_screenshots rows cascade with the contact.
+    // Removal + delete are one transaction so shared-project sync always sees the
+    // contact leave its shared projects. contact_screenshots rows cascade with the contact.
     db.transaction(() => {
-      writeTombstone(db, 'contacts', id, now);
-      db.prepare("DELETE FROM sync_pushed WHERE table_name = 'contacts' AND row_id = ?").run(id);
+      writeContactRemoval(db, id, now);
       db.prepare('DELETE FROM contacts WHERE id = ?').run(id);
     })();
     for (const filePath of screenshotPaths) {
@@ -582,9 +580,10 @@ export function registerContactHandlers(): void {
   // every email, phone, link and handle from what it's sent, so it can't be used for one field.
   ipcMain.handle('contacts:update-notes', (_, { contactId, notes }: UpdateContactNotesInput): void => {
     if (typeof notes !== 'string') throw new Error('notes must be a string');
-    const now = Math.floor(Date.now() / 1000);
-    const { changes } = stmt(getDatabase(), 'UPDATE contacts SET notes = ?, updated_at = ? WHERE id = ?')
-      .run(notes.trim() || null, now, contactId);
+    // updated_at is left alone: it decides whose version of the shared details wins
+    // when projects sync, and notes are private.
+    const { changes } = stmt(getDatabase(), 'UPDATE contacts SET notes = ? WHERE id = ?')
+      .run(notes.trim() || null, contactId);
     if (changes === 0) throw new Error('Contact not found');
     broadcastContactsChanged();
   });
@@ -912,27 +911,16 @@ export function registerContactHandlers(): void {
   ipcMain.handle('contacts:add-tag', (_, { contactId, tag }: { contactId: string; tag: string }): void => {
     const normalized = tag.trim().toLowerCase();
     if (!normalized || normalized.length > 50) return;
-    const db = getDatabase();
-    const now = Math.floor(Date.now() / 1000);
-    db.transaction(() => {
-      const { changes } = db.prepare('INSERT OR IGNORE INTO contact_tags (id, contact_id, tag, created_at) VALUES (?, ?, ?, ?)')
-        .run(uuidv4(), contactId, normalized, now);
-      if (changes > 0) db.prepare('UPDATE contacts SET updated_at = ? WHERE id = ?').run(now, contactId);
-    })();
+    // Tags are private, so adding one doesn't count as a change to the contact's shared details.
+    getDatabase()
+      .prepare('INSERT OR IGNORE INTO contact_tags (id, contact_id, tag, created_at) VALUES (?, ?, ?, ?)')
+      .run(uuidv4(), contactId, normalized, Math.floor(Date.now() / 1000));
     broadcastContactsChanged();
   });
 
   ipcMain.handle('contacts:remove-tag', (_, { contactId, tag }: { contactId: string; tag: string }): void => {
     const normalized = tag.trim().toLowerCase();
-    const db = getDatabase();
-    const now = Math.floor(Date.now() / 1000);
-    db.transaction(() => {
-      const row = db.prepare('SELECT id FROM contact_tags WHERE contact_id = ? AND tag = ?').get(contactId, normalized) as { id: string } | undefined;
-      if (!row) return;
-      db.prepare('DELETE FROM contact_tags WHERE contact_id = ? AND tag = ?').run(contactId, normalized);
-      db.prepare('UPDATE contacts SET updated_at = ? WHERE id = ?').run(now, contactId);
-      db.prepare('INSERT INTO sync_tombstones (table_name, row_id, deleted_at) VALUES (?, ?, ?) ON CONFLICT(table_name, row_id) DO UPDATE SET deleted_at = MAX(deleted_at, excluded.deleted_at)').run('contact_tags', row.id, now);
-    })();
+    getDatabase().prepare('DELETE FROM contact_tags WHERE contact_id = ? AND tag = ?').run(contactId, normalized);
     broadcastContactsChanged();
   });
 

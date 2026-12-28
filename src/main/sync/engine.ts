@@ -31,10 +31,21 @@
  * operations, read-your-writes across machines, ordered delivery — cannot be
  * built on this foundation without a coordination point that doesn't exist.
  *
- * Two things are deliberately NOT shared, and should stay that way:
+ * WHAT BELONGS TO WHOM. Each reporter owns the contact records in their own
+ * vault; a shared project holds a copy of the ones that are in it. So:
+ *   - A sync for one project may add to or update a contact, but never deletes
+ *     one, and never touches its memberships or log entries in other projects.
+ *     When a collaborator deletes or merges away a contact, that arrives as the
+ *     contact leaving this project.
+ *   - The shared file holds only contacts that are in the project. Taking one
+ *     out removes its details and log entries from the file too.
+ *   - Contact details (emails, phones, links, handles) do follow a contact
+ *     through every shared project it is in.
+ *
+ * Deliberately NOT shared, and should stay that way:
+ *   - A contact's notes and tags. The shared schema has nowhere to put them.
  *   - Alert-mention read state (`seen`/`dismissed`): per-user, because the
  *     unseen badge drives *your* attention, not the team's (#448).
- *   - The per-contact notes scratchpad: local-only by design.
  */
 
 import { v4 as uuidv4 } from 'uuid';
@@ -56,18 +67,19 @@ export interface SyncResult {
  *     (project_id, table_name, row_id). A row is pushed when it has no entry
  *     for this project, or when its updated_at is newer than pushed_at.
  *   - Deletions propagate through sync_tombstones. Sub-table rows
- *     (emails/phones/links/handles/tags) are filtered during the union merge;
- *     contacts, project_memberships, and interaction_log_entries tombstones
- *     are applied directly: matching rows are deleted on both sides.
+ *     (emails/phones/links/handles) are filtered during the union merge;
+ *     project_memberships and interaction_log_entries tombstones are applied
+ *     directly, but only to rows that belong to the project being synced.
  *     Conflict rule: an edit with updated_at > deleted_at beats the tombstone
  *     (the row survives and the tombstone is dropped); otherwise the delete
- *     wins, including ties. This applies uniformly to contacts, memberships,
- *     and interaction log entries now that log entries carry an updated_at
- *     (added alongside interaction editing — entries are no longer immutable).
+ *     wins, including ties.
+ *   - There are no contact tombstones: deleting a contact writes one for each of
+ *     its shared memberships. Versions before 0.2.8 did write them, and any still
+ *     around are read as removals from the project (see pullTombstones).
  *
  * Pull strategy:
- *   - Contacts + their sub-tables (emails/phones/links/alert_rss): LWW by
- *     contact.updated_at. When shared contact is newer, replace the contact row
+ *   - Contacts (only those with a membership in the shared file) + their
+ *     sub-tables (emails/phones/links/alert_rss): LWW by contact.updated_at. When shared contact is newer, replace the contact row
  *     AND all its sub-tables.
  *   - project_memberships, interaction_log_entries: LWW by updated_at.
  *   - contact_alert_mentions: append-only — full-table scan with INSERT OR
@@ -103,9 +115,9 @@ export function syncProject(
 
     // Phase 2: pull from shared → local
     localDb.transaction(() => {
-      pullTombstones(localDb, sharedDb);
-      const tombstones = loadLocalTombstones(localDb);
-      applyTombstonesLocal(localDb, tombstones);
+      pullTombstones(localDb, sharedDb, projectId);
+      const tombstones = loadTombstones(localDb, sharedDb);
+      applyTombstonesLocal(localDb, projectId, tombstones);
       pullContacts(localDb, sharedDb, tombstones);
       pullMemberships(localDb, sharedDb, projectId, now, tombstones);
       pullInteractionLogEntries(localDb, sharedDb, projectId, now, tombstones);
@@ -113,12 +125,6 @@ export function syncProject(
     })();
 
     // Phase 3: push from local → shared (pure sharedDb writes; sync_pushed stamps deferred to phase 4)
-    const memberRows = localDb
-      .prepare('SELECT id, contact_id FROM project_memberships WHERE project_id = ?')
-      .all(projectId) as { id: string; contact_id: string }[];
-    const contactIds = memberRows.map((r) => r.contact_id);
-    const membershipIds = memberRows.map((r) => r.id);
-
     let pushedContactIds: string[];
     let pushedMembershipIds: string[];
     let pushedMentionIds: string[];
@@ -126,15 +132,17 @@ export function syncProject(
 
     // Reload — the pull phase can add tombstones from shared and drop ones that
     // lost to a newer edit.
-    const tombstones = loadLocalTombstones(localDb);
+    const tombstones = loadTombstones(localDb, sharedDb);
 
     sharedDb.transaction(() => {
       pushTombstones(localDb, sharedDb, now);
       applyTombstonesShared(sharedDb, tombstones);
-      pushedContactIds = pushContacts(localDb, sharedDb, projectId, contactIds);
+      removeNonMembersShared(sharedDb);
+      const contacts = pushContacts(localDb, sharedDb, projectId);
+      pushedContactIds = contacts.pushed;
       pushedMembershipIds = pushMemberships(localDb, sharedDb, projectId);
-      pushedLogEntryIds = pushInteractionLogEntries(localDb, sharedDb, projectId, membershipIds);
-      pushedMentionIds = pushAppendOnly(localDb, sharedDb, projectId, contactIds);
+      pushedLogEntryIds = pushInteractionLogEntries(localDb, sharedDb, projectId, contacts);
+      pushedMentionIds = pushAppendOnly(localDb, sharedDb, projectId, contacts);
     })();
 
     // Phase 4: record push state for all successfully-pushed rows, plus project metadata.
@@ -169,83 +177,161 @@ export function syncProject(
 // table_name → (row_id → deleted_at)
 type TombstoneMap = Map<string, Map<string, number>>;
 
-function pullTombstones(local: Database.Database, shared: Database.Database): void {
-  const rows = shared.prepare('SELECT table_name, row_id, deleted_at FROM sync_tombstones').all() as {
-    table_name: string; row_id: string; deleted_at: number;
-  }[];
-  const upsert = local.prepare(`
-    INSERT INTO sync_tombstones (table_name, row_id, deleted_at) VALUES (?, ?, ?)
-    ON CONFLICT(table_name, row_id) DO UPDATE SET deleted_at = MAX(deleted_at, excluded.deleted_at)
-  `);
-  for (const r of rows) upsert.run(r.table_name, r.row_id, r.deleted_at);
+// Tombstones for a contact's details. Details follow the contact through every
+// shared project it is in, so these apply wherever the contact goes.
+const DETAIL_TABLES = ['contact_emails', 'contact_phones', 'contact_links', 'contact_handles'];
+
+// Everything a client may write into a shared file's sync_tombstones.
+const SHARED_TOMBSTONE_TABLES = [...DETAIL_TABLES, 'project_memberships', 'interaction_log_entries'];
+
+type TombstoneRow = { table_name: string; row_id: string; deleted_at: number };
+
+const readTombstones = (db: Database.Database): TombstoneRow[] =>
+  db.prepare('SELECT table_name, row_id, deleted_at FROM sync_tombstones').all() as TombstoneRow[];
+
+/**
+ * Records the shared file's deletions locally, keeping only those this project
+ * is entitled to make. The local table is not per project, so a deletion that
+ * concerns only this one must not be stored in a form that reaches the others:
+ *   - Contact details: stored as they are.
+ *   - Memberships: stored, unless the row is in another of this vault's projects.
+ *   - Contacts (written by versions before 0.2.8): turned into the removal of
+ *     the contact's membership here. Same for ones left in the local table by
+ *     those versions, so a deletion made before updating still goes through.
+ *   - Log entries: not stored here; applyTombstonesLocal decides.
+ */
+function pullTombstones(local: Database.Database, shared: Database.Database, projectId: string): void {
+  const localMembership = local.prepare('SELECT project_id FROM project_memberships WHERE id = ?');
+  const contactDeletes = new Map<string, number>();
+  const sharedRows = readTombstones(shared);
+
+  for (const r of sharedRows) {
+    if (DETAIL_TABLES.includes(r.table_name)) {
+      writeTombstone(local, r.table_name, r.row_id, r.deleted_at);
+    } else if (r.table_name === 'project_memberships') {
+      const row = localMembership.get(r.row_id) as { project_id: string } | undefined;
+      if (!row || row.project_id === projectId) writeTombstone(local, r.table_name, r.row_id, r.deleted_at);
+    }
+  }
+
+  for (const r of [...sharedRows, ...readTombstones(local)]) {
+    if (r.table_name !== 'contacts') continue;
+    contactDeletes.set(r.row_id, Math.max(r.deleted_at, contactDeletes.get(r.row_id) ?? 0));
+  }
+  if (contactDeletes.size === 0) return;
+
+  type MembershipRow = { id: string; updated_at: number } | undefined;
+  const localMember = local.prepare('SELECT id, updated_at FROM project_memberships WHERE contact_id = ? AND project_id = ?');
+  const sharedMember = shared.prepare('SELECT id, updated_at FROM project_memberships WHERE contact_id = ?');
+  const markMembershipDirty = local.prepare("DELETE FROM sync_pushed WHERE project_id = ? AND table_name = 'project_memberships' AND row_id = ?");
+  for (const [contactId, deletedAt] of contactDeletes) {
+    const lm = localMember.get(contactId, projectId) as MembershipRow;
+    const sm = sharedMember.get(contactId) as MembershipRow;
+    for (const m of [lm, sm]) {
+      if (m && tombstoneWins(deletedAt, m.updated_at)) writeTombstone(local, 'project_memberships', m.id, deletedAt);
+    }
+    // The membership was edited after the contact was deleted, so it stays; the
+    // deletion took it out of the shared file, so it has to be sent again.
+    if (lm && !sm && !tombstoneWins(deletedAt, lm.updated_at)) markMembershipDirty.run(projectId, lm.id);
+  }
 }
 
 function pushTombstones(local: Database.Database, shared: Database.Database, now: number): void {
-  const rows = local.prepare('SELECT table_name, row_id, deleted_at FROM sync_tombstones').all() as {
-    table_name: string; row_id: string; deleted_at: number;
-  }[];
-  const upsert = shared.prepare(`
-    INSERT INTO sync_tombstones (table_name, row_id, deleted_at) VALUES (?, ?, ?)
-    ON CONFLICT(table_name, row_id) DO UPDATE SET deleted_at = MAX(deleted_at, excluded.deleted_at)
-  `);
-  for (const r of rows) upsert.run(r.table_name, r.row_id, r.deleted_at);
+  for (const r of readTombstones(local)) {
+    if (SHARED_TOMBSTONE_TABLES.includes(r.table_name)) writeTombstone(shared, r.table_name, r.row_id, r.deleted_at);
+  }
   shared.prepare('DELETE FROM sync_tombstones WHERE deleted_at < ?').run(now - TOMBSTONE_TTL_SECONDS);
 }
 
-function loadLocalTombstones(local: Database.Database): TombstoneMap {
+/** The local tombstones, plus the shared file's own for log entries. */
+function loadTombstones(local: Database.Database, shared: Database.Database): TombstoneMap {
   const map: TombstoneMap = new Map();
-  for (const { table_name, row_id, deleted_at } of local.prepare('SELECT table_name, row_id, deleted_at FROM sync_tombstones').all() as { table_name: string; row_id: string; deleted_at: number }[]) {
+  const add = ({ table_name, row_id, deleted_at }: TombstoneRow) => {
     let m = map.get(table_name);
     if (!m) { m = new Map<string, number>(); map.set(table_name, m); }
-    m.set(row_id, deleted_at);
-  }
+    m.set(row_id, Math.max(deleted_at, m.get(row_id) ?? 0));
+  };
+  readTombstones(local).forEach(add);
+  readTombstones(shared).filter((r) => r.table_name === 'interaction_log_entries').forEach(add);
   return map;
 }
 
 /**
- * Deletes locally-present rows that have an active tombstone. Mutates the
+ * Applies active tombstones to this project's rows, and no others. Mutates the
  * passed map when a tombstone loses to a newer edit so later pull steps see
  * the same view as the database.
  */
-function applyTombstonesLocal(local: Database.Database, tombstones: TombstoneMap): void {
+function applyTombstonesLocal(local: Database.Database, projectId: string, tombstones: TombstoneMap): void {
   const dropTombstone = local.prepare('DELETE FROM sync_tombstones WHERE table_name = ? AND row_id = ?');
   const dropPushRecords = local.prepare('DELETE FROM sync_pushed WHERE table_name = ? AND row_id = ?');
 
-  for (const table of ['contacts', 'project_memberships', 'interaction_log_entries'] as const) {
-    const idCol = 'id';
-    for (const [rowId, deletedAt] of tombstones.get(table) ?? []) {
-      const row = local.prepare(`SELECT updated_at FROM "${table}" WHERE "${idCol}" = ?`).get(rowId) as
-        | { updated_at: number }
-        | undefined;
-      if (!row) continue;
-      if (row.updated_at > deletedAt) {
-        // Edit is newer than the delete — the row survives everywhere.
-        dropTombstone.run(table, rowId);
-        tombstones.get(table)!.delete(rowId);
-      } else {
-        local.prepare(`DELETE FROM "${table}" WHERE "${idCol}" = ?`).run(rowId);
-        dropPushRecords.run(table, rowId);
-      }
+  // The contact leaves the project. The contact itself, and what was logged
+  // with it, stay in this vault.
+  const getMembership = local.prepare('SELECT updated_at FROM project_memberships WHERE id = ? AND project_id = ?');
+  const deleteMembership = local.prepare('DELETE FROM project_memberships WHERE id = ?');
+  for (const [id, deletedAt] of tombstones.get('project_memberships') ?? []) {
+    const row = getMembership.get(id, projectId) as { updated_at: number } | undefined;
+    if (!row) continue;
+    if (row.updated_at > deletedAt) {
+      // Edit is newer than the delete — the row survives everywhere.
+      dropTombstone.run('project_memberships', id);
+      tombstones.get('project_memberships')!.delete(id);
+    } else {
+      deleteMembership.run(id);
+      dropPushRecords.run('project_memberships', id);
+    }
+  }
+
+  // A log entry filed only under this project is deleted. One that is also
+  // filed under another project just stops being filed under this one.
+  const getEntry = local.prepare(`
+    SELECT ile.updated_at, SUM(pm.project_id = ?) AS here, SUM(pm.project_id != ?) AS elsewhere
+    FROM interaction_log_entries ile
+    JOIN interaction_projects ip ON ip.interaction_id = ile.id
+    JOIN project_memberships pm ON pm.id = ip.membership_id
+    WHERE ile.id = ? GROUP BY ile.id`);
+  const unfileEntry = local.prepare(`
+    DELETE FROM interaction_projects WHERE interaction_id = ?
+      AND membership_id IN (SELECT id FROM project_memberships WHERE project_id = ?)`);
+  const deleteEntry = local.prepare('DELETE FROM interaction_log_entries WHERE id = ?');
+  for (const [id, deletedAt] of tombstones.get('interaction_log_entries') ?? []) {
+    const row = getEntry.get(projectId, projectId, id) as { updated_at: number; here: number; elsewhere: number } | undefined;
+    if (!row || row.here === 0) continue;
+    if (row.updated_at > deletedAt) {
+      dropTombstone.run('interaction_log_entries', id);
+      tombstones.get('interaction_log_entries')!.delete(id);
+    } else if (row.elsewhere > 0) {
+      unfileEntry.run(id, projectId);
+    } else {
+      deleteEntry.run(id);
+      dropPushRecords.run('interaction_log_entries', id);
+      writeTombstone(local, 'interaction_log_entries', id, deletedAt);
     }
   }
 }
 
 /**
- * Deletes shared rows covered by an active local tombstone. When the shared row
+ * Deletes shared rows covered by an active tombstone. When the shared row
  * is newer than the tombstone the row is left in place — the pull side resolves
  * that case by dropping the tombstone and re-pulling the row.
  */
 function applyTombstonesShared(shared: Database.Database, tombstones: TombstoneMap): void {
-  for (const table of ['contacts', 'project_memberships', 'interaction_log_entries'] as const) {
-    for (const [rowId, deletedAt] of tombstones.get(table) ?? []) {
-      const row = shared.prepare(`SELECT updated_at FROM "${table}" WHERE id = ?`).get(rowId) as
-        | { updated_at: number }
-        | undefined;
-      if (!row) continue;
-      if (row.updated_at > deletedAt) continue;
-      shared.prepare(`DELETE FROM "${table}" WHERE id = ?`).run(rowId);
-    }
+  for (const table of ['project_memberships', 'interaction_log_entries'] as const) {
+    const del = shared.prepare(`DELETE FROM "${table}" WHERE id = ? AND updated_at <= ?`);
+    for (const [rowId, deletedAt] of tombstones.get(table) ?? []) del.run(rowId, deletedAt);
   }
+}
+
+/**
+ * Removes contacts that are not in the project, with everything that hangs off
+ * them, and log entries no longer filed under any membership. Contacts and their
+ * memberships are always pushed in one transaction, so one without the other
+ * means it was taken out of the project. Also run when an older shared file is
+ * upgraded (shared-db.ts).
+ */
+export function removeNonMembersShared(shared: Database.Database): void {
+  shared.prepare('DELETE FROM contacts WHERE id NOT IN (SELECT contact_id FROM project_memberships)').run();
+  shared.prepare('DELETE FROM interaction_log_entries WHERE id NOT IN (SELECT interaction_id FROM interaction_projects)').run();
 }
 
 // Returns true when the tombstone should suppress a row with the given
@@ -299,15 +385,21 @@ function adoptSharedUuid(local: Database.Database, fromId: string, toId: string)
 }
 
 function pullContacts(local: Database.Database, shared: Database.Database, tombstones: TombstoneMap): void {
-  const sharedContacts = shared.prepare('SELECT id, name, organization, title, dob, notes, created_at, updated_at FROM contacts').all() as {
+  // Only contacts that are in the project: one without a membership was removed from it.
+  const sharedContacts = shared.prepare(
+    `SELECT c.id, c.name, c.organization, c.title, c.dob, c.created_at, c.updated_at,
+            pm.id AS membership_id, pm.updated_at AS membership_updated_at
+     FROM contacts c JOIN project_memberships pm ON pm.contact_id = c.id`,
+  ).all() as {
     id: string;
     name: string;
     organization: string | null;
     title: string | null;
     dob: string | null;
-    notes: string | null;
     created_at: number;
     updated_at: number;
+    membership_id: string;
+    membership_updated_at: number;
   }[];
 
   const localMap = new Map<string, number>(
@@ -315,8 +407,7 @@ function pullContacts(local: Database.Database, shared: Database.Database, tombs
       .map((r) => [r.id, r.updated_at]),
   );
 
-  const contactTombstones = tombstones.get('contacts') ?? new Map<string, number>();
-  const dropTombstone = local.prepare("DELETE FROM sync_tombstones WHERE table_name = 'contacts' AND row_id = ?");
+  const membershipTombstones = tombstones.get('project_memberships') ?? new Map<string, number>();
   // Clearing a contact's push records marks it dirty for every project, so the
   // merged union propagates everywhere (this replaces the old synced_at = 0 trick).
   const markDirty = local.prepare("DELETE FROM sync_pushed WHERE table_name = 'contacts' AND row_id = ?");
@@ -341,14 +432,8 @@ function pullContacts(local: Database.Database, shared: Database.Database, tombs
   const adoptedIds = new Set<string>();
 
   for (const sc of sharedContacts) {
-    // Deletion vs edit: the tombstone wins unless the shared row was edited
-    // after the delete, in which case the edit revives the contact.
-    const deletedAt = contactTombstones.get(sc.id);
-    if (deletedAt !== undefined) {
-      if (tombstoneWins(deletedAt, sc.updated_at)) continue;
-      dropTombstone.run(sc.id);
-      contactTombstones.delete(sc.id);
-    }
+    // Taken out of the project: don't bring it back (pullMemberships applies the same test).
+    if (tombstoneWins(membershipTombstones.get(sc.membership_id), sc.membership_updated_at)) continue;
 
     const localUpdatedAt = localMap.get(sc.id);
 
@@ -357,14 +442,14 @@ function pullContacts(local: Database.Database, shared: Database.Database, tombs
       if (sc.updated_at > localUpdatedAt) {
         local
           .prepare(
-            `INSERT INTO contacts (id, name, organization, title, dob, notes, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            `INSERT INTO contacts (id, name, organization, title, dob, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET
                name = excluded.name, organization = excluded.organization,
-               title = excluded.title, dob = excluded.dob, notes = excluded.notes,
+               title = excluded.title, dob = excluded.dob,
                updated_at = excluded.updated_at`,
           )
-          .run(sc.id, sc.name, sc.organization, sc.title ?? null, sc.dob ?? null, sc.notes, sc.created_at, sc.updated_at);
+          .run(sc.id, sc.name, sc.organization, sc.title ?? null, sc.dob ?? null, sc.created_at, sc.updated_at);
 
         mergeSubTablesFromShared(local, shared, sc.id, tombstones);
         markDirty.run(sc.id);
@@ -415,10 +500,10 @@ function pullContacts(local: Database.Database, shared: Database.Database, tombs
         if (sc.updated_at > matchedUpdatedAt) {
           local
             .prepare(
-              `UPDATE contacts SET name = ?, organization = ?, title = ?, dob = ?, notes = ?, updated_at = ?
+              `UPDATE contacts SET name = ?, organization = ?, title = ?, dob = ?, updated_at = ?
                WHERE id = ?`,
             )
-            .run(sc.name, sc.organization, sc.title ?? null, sc.dob ?? null, sc.notes, sc.updated_at, sc.id);
+            .run(sc.name, sc.organization, sc.title ?? null, sc.dob ?? null, sc.updated_at, sc.id);
         }
         mergeSubTablesFromShared(local, shared, sc.id, tombstones);
         markDirty.run(sc.id);
@@ -426,14 +511,14 @@ function pullContacts(local: Database.Database, shared: Database.Database, tombs
         // Genuinely new contact (or ambiguous multi-match / already-adopted local contact)
         local
           .prepare(
-            `INSERT INTO contacts (id, name, organization, title, dob, notes, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            `INSERT INTO contacts (id, name, organization, title, dob, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET
                name = excluded.name, organization = excluded.organization,
-               title = excluded.title, dob = excluded.dob, notes = excluded.notes,
+               title = excluded.title, dob = excluded.dob,
                updated_at = excluded.updated_at`,
           )
-          .run(sc.id, sc.name, sc.organization, sc.title ?? null, sc.dob ?? null, sc.notes, sc.created_at, sc.updated_at);
+          .run(sc.id, sc.name, sc.organization, sc.title ?? null, sc.dob ?? null, sc.created_at, sc.updated_at);
 
         mergeSubTablesFromShared(local, shared, sc.id, tombstones);
         markDirty.run(sc.id);
@@ -583,26 +668,6 @@ function mergeSubTablesFromShared(
       )
       .run(rss.id, contactId, rss.rss_url, rss.last_polled_at, rss.is_invalid);
   }
-
-  // ── Tags ──────────────────────────────────────────────────────────────────
-  const sharedTags = shared
-    .prepare('SELECT * FROM contact_tags WHERE contact_id = ?')
-    .all(contactId) as { id: string; tag: string; created_at: number }[];
-  const localTags = local
-    .prepare('SELECT * FROM contact_tags WHERE contact_id = ?')
-    .all(contactId) as { id: string; tag: string; created_at: number }[];
-
-  const tagTombstones = tombstones.get('contact_tags') ?? new Map<string, number>();
-  const filteredSharedTags = sharedTags.filter((t) => !tagTombstones.has(t.id));
-  const sharedTagValues = new Set(filteredSharedTags.map((t) => t.tag));
-  const localOnlyTags = localTags.filter((t) => !sharedTagValues.has(t.tag) && !tagTombstones.has(t.id));
-  const mergedTags = [...filteredSharedTags, ...localOnlyTags];
-
-  local.prepare('DELETE FROM contact_tags WHERE contact_id = ?').run(contactId);
-  const insertLocalTag = local.prepare('INSERT OR IGNORE INTO contact_tags (id, contact_id, tag, created_at) VALUES (?, ?, ?, ?)');
-  for (const t of mergedTags) {
-    insertLocalTag.run(t.id, contactId, t.tag, t.created_at);
-  }
 }
 
 function pullMemberships(
@@ -640,7 +705,6 @@ function pullMemberships(
   );
 
   const membershipTombstones = tombstones.get('project_memberships') ?? new Map<string, number>();
-  const contactTombstones = tombstones.get('contacts') ?? new Map<string, number>();
   const dropTombstone = local.prepare("DELETE FROM sync_tombstones WHERE table_name = 'project_memberships' AND row_id = ?");
   // Pulled memberships are stamped as pushed so they don't echo straight back.
   const stampPushed = local.prepare(
@@ -656,11 +720,7 @@ function pullMemberships(
       dropTombstone.run(sm.id);
       membershipTombstones.delete(sm.id);
     }
-    // Never resurrect a membership whose contact is tombstoned — the FK insert
-    // would fail anyway once the contact row is gone.
-    if (tombstoneWins(contactTombstones.get(sm.contact_id), sm.updated_at)) continue;
-    // The contact may legitimately be absent locally (e.g. skipped by an active
-    // tombstone in pullContacts) — skip rather than violate the FK.
+    // Skip rather than violate the FK if the contact isn't here.
     if (!local.prepare('SELECT 1 FROM contacts WHERE id = ?').get(sm.contact_id)) continue;
 
     const lm = localMembershipMap.get(sm.id);
@@ -757,12 +817,8 @@ function pullAppendOnly(
   // cutoff can skip rows permanently. The scan is O(shared rows) per sync,
   // which is fine at this application's scale.
 
-  // Only import mentions for contacts that are members of some project.
-  // Contacts pulled from shared without any membership are ignored here — they
-  // have no context in the local DB and should not accumulate orphaned data.
-  const localContactIds = new Set(
-    (local.prepare('SELECT DISTINCT contact_id FROM project_memberships').all() as { contact_id: string }[]).map((r) => r.contact_id),
-  );
+  // Only import mentions for contacts that are in this project.
+  const localContactIds = memberContactIds(local, projectId);
 
   // Rows we pulled are stamped as pushed for this project so they don't echo
   // straight back on the next push. Stamp only on actual insert (changes > 0):
@@ -811,9 +867,7 @@ function pullInteractionLogEntries(
   now: number,
   tombstones: TombstoneMap,
 ): void {
-  const localContactIds = new Set(
-    (local.prepare('SELECT DISTINCT contact_id FROM project_memberships').all() as { contact_id: string }[]).map((r) => r.contact_id),
-  );
+  const localContactIds = memberContactIds(local, projectId);
 
   const sharedEntries = shared
     .prepare('SELECT id, contact_id, reporter_email, reporter_name, body, created_at, updated_at FROM interaction_log_entries')
@@ -831,6 +885,13 @@ function pullInteractionLogEntries(
   const dropTombstone = local.prepare("DELETE FROM sync_tombstones WHERE table_name = 'interaction_log_entries' AND row_id = ?");
   const stampPushed = local.prepare(
     "INSERT OR REPLACE INTO sync_pushed (project_id, table_name, row_id, pushed_at) VALUES (?, 'interaction_log_entries', ?, ?)",
+  );
+
+  const moveEntry = local.prepare(
+    `UPDATE interaction_log_entries SET contact_id = ? WHERE id = ? AND contact_id != ?
+       AND NOT EXISTS (
+         SELECT 1 FROM interaction_projects ip JOIN project_memberships pm ON pm.id = ip.membership_id
+         WHERE ip.interaction_id = interaction_log_entries.id AND pm.project_id != ?)`,
   );
 
   for (const se of sharedEntries) {
@@ -855,6 +916,9 @@ function pullInteractionLogEntries(
              body = excluded.body, created_at = excluded.created_at, updated_at = excluded.updated_at`,
         )
         .run(se.id, se.contact_id, se.reporter_email, se.reporter_name, se.body, se.created_at, se.updated_at);
+      // A collaborator merged two contacts, so the entry is now with the other
+      // one. Leave it where it is if it's also filed under another project.
+      moveEntry.run(se.contact_id, se.id, se.contact_id, projectId);
       stampPushed.run(projectId, se.id, now);
     }
   }
@@ -868,13 +932,13 @@ function pullInteractionLogEntries(
     `INSERT OR IGNORE INTO interaction_projects (interaction_id, membership_id)
      SELECT ?, ?
      WHERE EXISTS (SELECT 1 FROM interaction_log_entries WHERE id = ?)
-       AND EXISTS (SELECT 1 FROM project_memberships WHERE id = ?)`,
+       AND EXISTS (SELECT 1 FROM project_memberships WHERE id = ? AND project_id = ?)`,
   );
   for (const sip of shared.prepare('SELECT interaction_id, membership_id FROM interaction_projects').all() as {
     interaction_id: string;
     membership_id: string;
   }[]) {
-    insertIp.run(sip.interaction_id, sip.membership_id, sip.interaction_id, sip.membership_id);
+    insertIp.run(sip.interaction_id, sip.membership_id, sip.interaction_id, sip.membership_id, projectId);
   }
 }
 
@@ -882,49 +946,67 @@ function pullInteractionLogEntries(
 // Push helpers
 // ---------------------------------------------------------------------------
 
-function pushContacts(
-  local: Database.Database,
-  shared: Database.Database,
-  projectId: string,
-  contactIds: string[],
-): string[] {
-  const pushed: string[] = [];
-  const getPushRecord = local.prepare(
-    "SELECT pushed_at FROM sync_pushed WHERE project_id = ? AND table_name = 'contacts' AND row_id = ?",
-  );
-  for (const contactId of contactIds) {
-    const lc = local.prepare('SELECT * FROM contacts WHERE id = ?').get(contactId) as
+interface PushedContacts {
+  pushed: string[];
+  /** Contacts the shared file didn't have before this push, e.g. added back
+   *  after being removed. Their log entries and mentions went with them, so
+   *  those are sent again whatever the push records say. */
+  added: Set<string>;
+  /** Every member contact now in the shared file. */
+  present: Set<string>;
+}
+
+function pushContacts(local: Database.Database, shared: Database.Database, projectId: string): PushedContacts {
+  const result: PushedContacts = { pushed: [], added: new Set(), present: new Set() };
+  const pushedAt = local
+    .prepare('SELECT pushed_at FROM sync_pushed WHERE project_id = ? AND table_name = ? AND row_id = ?')
+    .pluck();
+  const inShared = shared.prepare('SELECT 1 FROM contacts WHERE id = ?');
+  const members = local
+    .prepare('SELECT id, contact_id, updated_at FROM project_memberships WHERE project_id = ?')
+    .all(projectId) as { id: string; contact_id: string; updated_at: number }[];
+
+  for (const { id: membershipId, contact_id: contactId, updated_at: membershipUpdatedAt } of members) {
+    const lc = local.prepare('SELECT id, name, organization, title, dob, created_at, updated_at FROM contacts WHERE id = ?').get(contactId) as
       | {
           id: string;
           name: string;
           organization: string | null;
           title: string | null;
           dob: string | null;
-          notes: string | null;
           created_at: number;
           updated_at: number;
         }
       | undefined;
     if (!lc) continue;
 
-    const rec = getPushRecord.get(projectId, contactId) as { pushed_at: number } | undefined;
-    if (!rec || lc.updated_at > rec.pushed_at) {
+    const isNew = !inShared.get(contactId);
+    if (isNew) {
+      // Never put a contact in the file without its membership.
+      const sentAt = pushedAt.get(projectId, 'project_memberships', membershipId) as number | undefined;
+      if (sentAt !== undefined && membershipUpdatedAt <= sentAt) continue;
+      result.added.add(contactId);
+    }
+    result.present.add(contactId);
+
+    const sentAt = pushedAt.get(projectId, 'contacts', contactId) as number | undefined;
+    if (isNew || sentAt === undefined || lc.updated_at > sentAt) {
       shared
         .prepare(
-          `INSERT INTO contacts (id, name, organization, title, dob, notes, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO contacts (id, name, organization, title, dob, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              name = excluded.name, organization = excluded.organization,
-             title = excluded.title, dob = excluded.dob, notes = excluded.notes,
+             title = excluded.title, dob = excluded.dob,
              updated_at = excluded.updated_at`,
         )
-        .run(lc.id, lc.name, lc.organization, lc.title, lc.dob ?? null, lc.notes, lc.created_at, lc.updated_at);
+        .run(lc.id, lc.name, lc.organization, lc.title, lc.dob ?? null, lc.created_at, lc.updated_at);
 
       pushSubTablesToShared(local, shared, contactId);
-      pushed.push(contactId);
+      result.pushed.push(contactId);
     }
   }
-  return pushed;
+  return result;
 }
 
 function pushSubTablesToShared(
@@ -994,15 +1076,6 @@ function pushSubTablesToShared(
       )
       .run(rss.id, contactId, rss.rss_url, rss.last_polled_at, rss.is_invalid);
   }
-
-  shared.prepare('DELETE FROM contact_tags WHERE contact_id = ?').run(contactId);
-  const tagRows = local
-    .prepare('SELECT * FROM contact_tags WHERE contact_id = ?')
-    .all(contactId) as { id: string; tag: string; created_at: number }[];
-  const insertSharedTag = shared.prepare('INSERT INTO contact_tags (id, contact_id, tag, created_at) VALUES (?, ?, ?, ?)');
-  for (const t of tagRows) {
-    insertSharedTag.run(t.id, contactId, t.tag, t.created_at);
-  }
 }
 
 function pushMemberships(
@@ -1065,8 +1138,9 @@ function pushAppendOnly(
   local: Database.Database,
   shared: Database.Database,
   projectId: string,
-  contactIds: string[],
+  contacts: PushedContacts,
 ): string[] {
+  const contactIds = [...contacts.present];
   // SQLite's SQLITE_LIMIT_VARIABLE_NUMBER defaults to 999. Chunk large ID lists
   // to stay safely below that limit.
   const CHUNK = 500;
@@ -1081,12 +1155,12 @@ function pushAppendOnly(
         .prepare(
           `SELECT m.* FROM contact_alert_mentions m
            WHERE m.contact_id IN (${cPlaceholders})
-             AND NOT EXISTS (
+             AND (m.contact_id IN (SELECT value FROM json_each(?)) OR NOT EXISTS (
                SELECT 1 FROM sync_pushed sp
                WHERE sp.project_id = ? AND sp.table_name = 'contact_alert_mentions' AND sp.row_id = m.id
-             )`,
+             ))`,
         )
-        .all(...chunk, projectId) as {
+        .all(...chunk, JSON.stringify([...contacts.added]), projectId) as {
         id: string;
         contact_id: string;
         headline: string;
@@ -1121,8 +1195,13 @@ function pushInteractionLogEntries(
   local: Database.Database,
   shared: Database.Database,
   projectId: string,
-  membershipIds: string[],
+  contacts: PushedContacts,
 ): string[] {
+  const membershipIds = (local
+    .prepare('SELECT id, contact_id FROM project_memberships WHERE project_id = ?')
+    .all(projectId) as { id: string; contact_id: string }[])
+    .filter((m) => contacts.present.has(m.contact_id))
+    .map((m) => m.id);
   const membershipIdSet = new Set(membershipIds);
   const CHUNK = 500;
   const logEntryIds: string[] = [];
@@ -1138,9 +1217,12 @@ function pushInteractionLogEntries(
     const mPlaceholders = chunk.map(() => '?').join(',');
     for (const e of local
       .prepare(
-        `SELECT DISTINCT ile.id, ile.contact_id, ile.reporter_email, ile.reporter_name, ile.body, ile.created_at, ile.updated_at
+        // contact_id comes from the membership: after a merge elsewhere, an entry kept with
+        // its old contact locally still belongs to the project's contact in the shared file.
+        `SELECT DISTINCT ile.id, pm.contact_id, ile.reporter_email, ile.reporter_name, ile.body, ile.created_at, ile.updated_at
          FROM interaction_log_entries ile
          JOIN interaction_projects ip ON ip.interaction_id = ile.id
+         JOIN project_memberships pm ON pm.id = ip.membership_id
          WHERE ip.membership_id IN (${mPlaceholders})`,
       )
       .all(...chunk) as {
@@ -1160,13 +1242,13 @@ function pushInteractionLogEntries(
       seenEntryIds.add(e.id);
 
       const rec = getPushRecord.get(projectId, e.id) as { pushed_at: number } | undefined;
-      if (rec && e.updated_at <= rec.pushed_at) continue;
+      if (rec && e.updated_at <= rec.pushed_at && !contacts.added.has(e.contact_id)) continue;
 
       shared
         .prepare(
           `INSERT INTO interaction_log_entries (id, contact_id, reporter_email, reporter_name, body, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(id) DO UPDATE SET
+           ON CONFLICT(id) DO UPDATE SET contact_id = excluded.contact_id,
              body = excluded.body, created_at = excluded.created_at, updated_at = excluded.updated_at`,
         )
         .run(e.id, e.contact_id, e.reporter_email, e.reporter_name, e.body, e.created_at, e.updated_at);
@@ -1192,20 +1274,10 @@ function pushInteractionLogEntries(
 // Utilities
 // ---------------------------------------------------------------------------
 
-export function getMemberContactIds(local: Database.Database, projectId: string): string[] {
-  return (
-    local
-      .prepare('SELECT contact_id FROM project_memberships WHERE project_id = ?')
-      .all(projectId) as { contact_id: string }[]
-  ).map((r) => r.contact_id);
-}
-
-export function getMembershipIds(local: Database.Database, projectId: string): string[] {
-  return (
-    local
-      .prepare('SELECT id FROM project_memberships WHERE project_id = ?')
-      .all(projectId) as { id: string }[]
-  ).map((r) => r.id);
+function memberContactIds(local: Database.Database, projectId: string): Set<string> {
+  return new Set(
+    local.prepare('SELECT contact_id FROM project_memberships WHERE project_id = ?').pluck().all(projectId) as string[],
+  );
 }
 
 /** Writes a deletion tombstone. Callers must run this inside the same
@@ -1213,6 +1285,24 @@ export function getMembershipIds(local: Database.Database, projectId: string): s
 export function writeTombstone(db: Database.Database, tableName: string, rowId: string, deletedAt: number): void {
   db.prepare(
     `INSERT INTO sync_tombstones (table_name, row_id, deleted_at) VALUES (?, ?, ?)
-     ON CONFLICT(table_name, row_id) DO UPDATE SET deleted_at = MAX(deleted_at, excluded.deleted_at)`,
+     ON CONFLICT(table_name, row_id) DO UPDATE SET deleted_at = excluded.deleted_at
+     WHERE excluded.deleted_at > deleted_at`,
   ).run(tableName, rowId, deletedAt);
+}
+
+/**
+ * Records that a contact is leaving every shared project it's in, so that sync
+ * takes it out of those shared files. Call before deleting the contact, in the
+ * same transaction. Collaborators keep their own record of the contact.
+ */
+export function writeContactRemoval(db: Database.Database, contactId: string, deletedAt: number): void {
+  const memberships = db.prepare(
+    `SELECT pm.id FROM project_memberships pm JOIN projects p ON p.id = pm.project_id
+     WHERE pm.contact_id = ? AND p.is_shared = 1`,
+  ).pluck().all(contactId) as string[];
+  for (const id of memberships) {
+    writeTombstone(db, 'project_memberships', id, deletedAt);
+    db.prepare("DELETE FROM sync_pushed WHERE table_name = 'project_memberships' AND row_id = ?").run(id);
+  }
+  db.prepare("DELETE FROM sync_pushed WHERE table_name = 'contacts' AND row_id = ?").run(contactId);
 }

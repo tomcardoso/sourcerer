@@ -1,3 +1,5 @@
+// A contact's notes and tags are private to each reporter, so there is deliberately
+// nowhere to put them here.
 export const SHARED_SCHEMA_SQL = `
   PRAGMA foreign_keys = ON;
   PRAGMA journal_mode = DELETE;
@@ -14,7 +16,6 @@ export const SHARED_SCHEMA_SQL = `
     organization TEXT,
     title        TEXT,
     dob          TEXT,
-    notes        TEXT,
     created_at   INTEGER NOT NULL,
     updated_at   INTEGER NOT NULL
   );
@@ -54,14 +55,6 @@ export const SHARED_SCHEMA_SQL = `
     handle     TEXT    NOT NULL,
     sort_order INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL DEFAULT 0
-  );
-
-  CREATE TABLE IF NOT EXISTS contact_tags (
-    id         TEXT    PRIMARY KEY,
-    contact_id TEXT    NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
-    tag        TEXT    NOT NULL,
-    created_at INTEGER NOT NULL DEFAULT 0,
-    UNIQUE(contact_id, tag)
   );
 
   CREATE TABLE IF NOT EXISTS sync_tombstones (
@@ -125,7 +118,6 @@ export const SHARED_SCHEMA_SQL = `
     value TEXT NOT NULL
   );
 
-  CREATE INDEX IF NOT EXISTS idx_shared_contact_tags_contact_id ON contact_tags(contact_id);
   CREATE INDEX IF NOT EXISTS idx_shared_sync_tombstones_deleted_at ON sync_tombstones(deleted_at);
   CREATE INDEX IF NOT EXISTS idx_shared_contact_emails_contact_id     ON contact_emails(contact_id);
   CREATE UNIQUE INDEX IF NOT EXISTS idx_shared_contact_emails_contact_email ON contact_emails(contact_id, email);

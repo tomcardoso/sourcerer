@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { app } from 'electron';
 import Database from 'better-sqlite3-multiple-ciphers';
 import { SHARED_SCHEMA_SQL } from './shared-schema';
+import { removeNonMembersShared } from '../sync/engine';
 
 // Returns true if version string `a` is >= `b` (simple semver comparison).
 // Strips leading `v` and any pre-release/build suffix before parsing so that
@@ -19,7 +20,11 @@ function semverGte(a: string, b: string): boolean {
 
 // Bump this whenever you add a new migration block in runSharedMigrations,
 // and update SHARED_SCHEMA_SQL to include the change for new files.
-const SHARED_DB_VERSION = 2;
+const SHARED_DB_VERSION = 3;
+
+// The oldest app version that may open the shared files this build writes.
+// Older versions refuse the file and ask to be updated.
+const SHARED_MIN_APP_VERSION = '0.2.8';
 
 const connections = new Map<string, Database.Database>();
 
@@ -40,6 +45,7 @@ function openRaw(filePath: string, keyHex: string): Database.Database {
   db.pragma('foreign_keys = ON');
   db.pragma('journal_mode = DELETE');
   db.pragma('busy_timeout = 5000');
+  db.pragma('secure_delete = ON'); // overwrite deleted rows rather than leave them in free pages
   runSharedMigrations(db);
 
   // Version check runs AFTER migrations by design: an old client skips migration
@@ -50,7 +56,8 @@ function openRaw(filePath: string, keyHex: string): Database.Database {
   const metaRow = db.prepare(
     `SELECT value FROM shared_meta WHERE key = 'min_app_version'`
   ).get() as { value: string } | undefined;
-  if (metaRow) {
+  // This build meets the requirement it writes itself, even before a release bumps its version.
+  if (metaRow && metaRow.value !== SHARED_MIN_APP_VERSION) {
     const current = app.getVersion();
     if (!semverGte(current, metaRow.value)) {
       db.close();
@@ -96,6 +103,32 @@ function runSharedMigrations(db: Database.Database): void {
     }
     db.pragma('user_version = 2');
   }
+  if (version < 3) {
+    // Contact notes and tags are private, and a contact taken out of the project
+    // doesn't stay in its file. Clear what earlier versions left there. This drops
+    // the column and table, an exception to the policy above, so that no version
+    // can write them back; min_app_version tells older ones why.
+    // If the cloud provider brings back an older copy of the file, it still has
+    // the old user_version, so this runs on it again.
+    db.transaction(() => {
+      const cols = db.prepare('PRAGMA table_info(contacts)').all() as { name: string }[];
+      if (cols.some((c) => c.name === 'notes')) db.exec('ALTER TABLE contacts DROP COLUMN notes');
+      db.exec('DROP TABLE IF EXISTS contact_tags');
+      db.exec("DELETE FROM sync_tombstones WHERE table_name = 'contact_tags'");
+      removeNonMembersShared(db);
+      requireAppVersion(db, SHARED_MIN_APP_VERSION);
+      db.pragma('user_version = 3');
+    })();
+    // Rewrite the file so nothing cleared above, or deleted before, lingers in free pages.
+    db.exec('VACUUM');
+  }
+}
+
+/** Raises the file's min_app_version to `version`; never lowers it. */
+function requireAppVersion(db: Database.Database, version: string): void {
+  const current = db.prepare("SELECT value FROM shared_meta WHERE key = 'min_app_version'").pluck().get() as string | undefined;
+  if (current !== undefined && semverGte(current, version)) return;
+  db.prepare("INSERT OR REPLACE INTO shared_meta (key, value) VALUES ('min_app_version', ?)").run(version);
 }
 
 export function createSharedDb(
@@ -117,6 +150,7 @@ export function createSharedDb(
     db.pragma(`key="x'${keyHex}'"`);
     db.pragma('foreign_keys = ON');
     db.pragma('busy_timeout = 5000');
+    db.pragma('secure_delete = ON');
     db.exec(SHARED_SCHEMA_SQL); // db.exec is better-sqlite3, not child_process
     db.pragma(`user_version = ${SHARED_DB_VERSION}`);
     // Record the creating client's version so older clients get a clear error
@@ -124,6 +158,7 @@ export function createSharedDb(
     db.prepare(
       `INSERT OR REPLACE INTO shared_meta (key, value) VALUES ('created_by_version', ?)`
     ).run(app.getVersion());
+    requireAppVersion(db, SHARED_MIN_APP_VERSION);
   } catch (err) {
     try { db.close(); } catch { /* ignore */ }
     throw err;

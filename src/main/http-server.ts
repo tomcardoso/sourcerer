@@ -324,11 +324,12 @@ function handleRequest(req: IncomingMessage, res: ServerResponse): void {
         } else if (fieldType === 'note') {
           const existing = (db.prepare('SELECT notes FROM contacts WHERE id = ?').get(contactId) as { notes: string | null }).notes;
           const updated = existing ? `${existing}\n\n${value.trim()}` : value.trim();
-          db.prepare('UPDATE contacts SET notes = ?, updated_at = ? WHERE id = ?').run(updated, now, contactId);
+          db.prepare('UPDATE contacts SET notes = ? WHERE id = ?').run(updated, contactId);
         } else {
           json(res, 400, { error: 'invalid_field_type' }); return;
         }
-        db.prepare('UPDATE contacts SET updated_at = ? WHERE id = ?').run(now, contactId);
+        // Notes are private; only a change to the shared details counts for syncing.
+        if (fieldType !== 'note') db.prepare('UPDATE contacts SET updated_at = ? WHERE id = ?').run(now, contactId);
         json(res, 200, { success: true });
       } catch (err) {
         json(res, 400, { error: String(err) });

@@ -130,6 +130,7 @@ export default function GlobalTab({ contact, allProjects, onRefresh, onMembershi
   const otherLinks = contact.links.filter((l) => !KNOWN_LINK_TYPES.has(l.type));
   const contactProjectIds = new Set(contact.projects.map((p) => p.id));
   const availableProjects = allProjects.filter((p) => !contactProjectIds.has(p.id));
+  const inSharedProject = allProjects.some((p) => p.is_shared === 1 && contactProjectIds.has(p.id));
 
   if (editing) {
     return (
@@ -348,6 +349,7 @@ export default function GlobalTab({ contact, allProjects, onRefresh, onMembershi
         {confirmDelete ? (
           <div className="detail-confirm-delete">
             <p>Delete {contact.name}? This removes them from all projects and cannot be undone.</p>
+            {inSharedProject && <p>Collaborators on shared projects keep their own record of them.</p>}
             <div className="detail-confirm-actions">
               <Button variant="danger" size="sm" onClick={handleDelete}>Yes, delete</Button>
               <Button variant="secondary" size="sm" onClick={() => setConfirmDelete(false)}>Cancel</Button>

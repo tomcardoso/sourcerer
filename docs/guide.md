@@ -58,7 +58,7 @@ Click **New contact** from the contacts view or from within a project. The minim
 Each contact can hold:
 
 - **Name**, **organisation**, and **title / role**
-- **Notes** — a freeform scratchpad, not shared in sanitised exports
+- **Notes** — a freeform scratchpad, private to you: not sent to collaborators on shared projects, and left out of sanitised exports
 - **Email addresses** — as many as needed; mark one as primary
 - **Phone numbers** — with labels (mobile, work, etc.); extensions are preserved (e.g., `+1 202 456 1111 ext. 567`)
 - **Messaging handles** — Signal, WhatsApp, Telegram, and others, with a type label
@@ -338,12 +338,15 @@ One more caveat: because there is no server, deciding "which save was last" reli
 
 All project data is synced: contact memberships, status, priority, reporter attribution, themes, interaction logs, and reminders.
 
-> **Not synced:** The per-contact notes scratchpad (global notes on a contact, outside of project context) is local to each installation and is never written to the shared file. Whether you've seen or dismissed a news alert is also personal to your own installation — marking an alert as read doesn't clear it for your collaborators.
+> **Not synced:** A contact's notes and tags are private to you and are never written to the shared file. Whether you've seen or dismissed a news alert is also personal to your own installation — marking an alert as read doesn't clear it for your collaborators.
 
 ### Caveats
 
 - There is no live conflict resolution UI — last-write-wins is silent.
-- Deleting a contact or project in one installation will propagate to others on the next sync cycle.
+- Everyone keeps their own record of a contact, and the project holds a shared copy. If a collaborator deletes a contact, or merges it into another, it leaves the shared project for everyone, but your own record of it stays, along with your notes, your tags and your other projects.
+- Removing a contact from a shared project takes its details and interaction log out of the shared file on the next sync, so someone who joins later won't receive them. Collaborators who had already synced keep their own copy.
+- A contact's details, such as emails, phones, handles and links, follow it between shared projects. If you add a phone number to a contact who is in two of them, both teams receive it.
+- Everyone sharing a project needs Sourcerer 0.2.8 or later. Once one person has updated, older versions can't open the shared file and ask to be updated.
 - The shared database file is encrypted with SQLCipher — anyone who gains access to the file still needs the password to read it.
 
 ## Reporting a problem
