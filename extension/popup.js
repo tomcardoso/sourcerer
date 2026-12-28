@@ -1,9 +1,11 @@
 const BASE = 'http://127.0.0.1:27371';
 const TOKEN_KEY = 'sourcererToken';
+const REQUEST_KEY = 'sourcererAccessRequest';
 
 const statusEl   = document.getElementById('status');
 const btnCapture = document.getElementById('btn-capture');
 const btnConnect = document.getElementById('btn-connect');
+const connectPanel = document.getElementById('connect-panel');
 
 // Screen management
 function showScreen(id) {
@@ -45,8 +47,31 @@ async function verifyToken(token) {
   return r.ok;
 }
 
+// Asks the app for access. Returns { secret, code }: the secret collects the token once the reporter
+// approves, and the code is shown here and in the app's prompt. App versions up to 0.2.7 send
+// neither, and return null.
 async function requestAccess() {
-  await fetch(`${BASE}/request-access`, { method: 'POST', signal: AbortSignal.timeout(3000) });
+  const r = await fetch(`${BASE}/request-access?v=2`, { method: 'POST', signal: AbortSignal.timeout(3000) });
+  const data = await r.json().catch(() => ({}));
+  if (r.status === 409) throw new Error('Sourcerer already has a connection request open. Deny it there, then try again.');
+  if (r.status === 503) throw new Error('Open the Sourcerer window, then try again.');
+  if (!r.ok) throw new Error(`Server error ${r.status}`);
+  return data.secret ? { secret: data.secret, code: data.code } : null;
+}
+
+// The open request is kept until it is answered: the popup closes when it loses focus, and
+// reopening it should show the code again and finish connecting.
+async function getOpenRequest() {
+  const data = await chrome.storage.session.get(REQUEST_KEY);
+  return data[REQUEST_KEY] ?? null;
+}
+
+async function saveOpenRequest(request) {
+  await chrome.storage.session.set({ [REQUEST_KEY]: request });
+}
+
+async function clearOpenRequest() {
+  await chrome.storage.session.remove(REQUEST_KEY);
 }
 
 function renderFieldList(query, allContacts, onSelect) {
@@ -88,17 +113,20 @@ function renderFieldList(query, allContacts, onSelect) {
   });
 }
 
-async function pollAccessStatus() {
+async function pollAccessStatus(request) {
+  const headers = request ? { 'X-Sourcerer-Request': request.secret } : {};
+  // The app answers for as long as the request is open (two minutes, and two more once approved).
+  const timeout = request ? 240000 : 30000;
   return new Promise((resolve) => {
     const start = Date.now();
     const iv = setInterval(async () => {
-      if (Date.now() - start > 30000) {
+      if (Date.now() - start > timeout) {
         clearInterval(iv);
         resolve(null);
         return;
       }
       try {
-        const r = await fetch(`${BASE}/access-status`, { signal: AbortSignal.timeout(2000) });
+        const r = await fetch(`${BASE}/access-status`, { headers, signal: AbortSignal.timeout(2000) });
         const data = await r.json();
         if (data.status === 'approved' && data.token) {
           clearInterval(iv);
@@ -589,29 +617,53 @@ async function init() {
     return;
   }
 
-  setStatus('Not connected to Sourcerer.', '');
-  show(btnConnect);
+  const openRequest = await getOpenRequest();
+  if (openRequest) {
+    await finishConnecting(openRequest);
+    return;
+  }
 
+  setStatus('Not connected to Sourcerer.', '');
+  offerConnect();
+}
+
+function offerConnect() {
+  show(btnConnect);
+  btnConnect.disabled = false;
   btnConnect.onclick = async () => {
     btnConnect.disabled = true;
-    setStatus('Requesting access — approve in Sourcerer…', '');
+    setStatus('Requesting access…', '');
     try {
+      const request = await requestAccess();
+      if (request) await saveOpenRequest(request);
       fetch(`${BASE}/focus`, { method: 'POST', signal: AbortSignal.timeout(1000) }).catch(() => {});
-      await requestAccess();
-      const newToken = await pollAccessStatus();
-      if (newToken) {
-        await saveToken(newToken);
-        hide(btnConnect);
-        await wireConnected(newToken);
-      } else {
-        setStatus('Access denied or timed out.', 'err');
-        btnConnect.disabled = false;
-      }
+      await finishConnecting(request);
     } catch (err) {
       setStatus(`Error: ${err.message}`, 'err');
       btnConnect.disabled = false;
     }
   };
+}
+
+// Waits for the reporter to answer the app's prompt.
+async function finishConnecting(request) {
+  hide(btnConnect);
+  setStatus('Requesting access — approve in Sourcerer…', '');
+  if (request) {
+    document.getElementById('connect-code').textContent = `${request.code.slice(0, 3)} ${request.code.slice(3)}`;
+    show(connectPanel);
+  }
+  const token = await pollAccessStatus(request);
+  hide(connectPanel);
+  if (token) {
+    await saveToken(token);
+    await clearOpenRequest();
+    await wireConnected(token);
+  } else {
+    await clearOpenRequest();
+    setStatus('Access denied or timed out.', 'err');
+    offerConnect();
+  }
 }
 
 init();

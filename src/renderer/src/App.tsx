@@ -7,12 +7,13 @@ import ScreenshotPickerModal from './contacts/ScreenshotPickerModal';
 import Button from './shell/Button';
 import Modal from './shell/Modal';
 import DiagnosticsModal from './shell/DiagnosticsModal';
+import type { ExtensionAccessRequest } from '@shared/types';
 
 type AppScreen = 'loading' | 'setup' | 'locked' | 'unlocked';
 
 export default function App() {
   const [screen, setScreen] = useState<AppScreen>('loading');
-  const [showExtensionApproval, setShowExtensionApproval] = useState(false);
+  const [accessRequest, setAccessRequest] = useState<ExtensionAccessRequest | null>(null);
   const [pendingScreenshotTempId, setPendingScreenshotTempId] = useState<string | null>(null);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
 
@@ -22,8 +23,9 @@ export default function App() {
     });
 
     const removeLocked = window.sourcerer.onLocked(() => setScreen('locked'));
-    const removeAccess = window.sourcerer.onExtensionAccessRequest(() =>
-      setShowExtensionApproval(true),
+    const removeAccess = window.sourcerer.onExtensionAccessRequest(setAccessRequest);
+    const removeAccessClosed = window.sourcerer.onExtensionAccessRequestClosed((id) =>
+      setAccessRequest((current) => (current?.id === id ? null : current)),
     );
     const removeScreenshot = window.sourcerer.onScreenshotReceived((tempId) =>
       setPendingScreenshotTempId(tempId),
@@ -35,32 +37,46 @@ export default function App() {
     return () => {
       removeLocked();
       removeAccess();
+      removeAccessClosed();
       removeScreenshot();
       removeDiagnostics();
     };
   }, []);
 
-  async function handleApprove() {
-    await window.sourcerer.approveExtension();
-    setShowExtensionApproval(false);
+  async function handleApprove(request: ExtensionAccessRequest) {
+    await window.sourcerer.approveExtension(request.id);
+    setAccessRequest(null);
   }
 
-  async function handleDeny() {
-    await window.sourcerer.denyExtension();
-    setShowExtensionApproval(false);
+  async function handleDeny(request: ExtensionAccessRequest) {
+    await window.sourcerer.denyExtension(request.id);
+    setAccessRequest(null);
   }
 
-  const extensionModal = showExtensionApproval ? (
-    <Modal title="Browser extension requesting access" onDismiss={handleDeny}>
-      <p className="form-description">
-        The Sourcerer browser extension wants to connect to this app. Approve only if you
-        just triggered this from the extension.
-      </p>
+  const extensionModal = accessRequest ? (
+    <Modal title="Browser extension requesting access" onDismiss={() => handleDeny(accessRequest)}>
+      {accessRequest.code ? (
+        <>
+          <p className="form-description">
+            Approve only if the extension shows this same code. If its window has closed, click
+            the extension’s icon to see the code again.
+          </p>
+          <div className="extension-code">
+            {accessRequest.code.slice(0, 3)} {accessRequest.code.slice(3)}
+          </div>
+        </>
+      ) : (
+        <p className="form-description">
+          The Sourcerer browser extension wants to connect to this app. Approve only if you just
+          clicked Connect to Sourcerer in the extension. This version of the extension can’t show
+          a matching code.
+        </p>
+      )}
       <div className="form-actions">
-        <Button variant="secondary" onClick={handleDeny}>
+        <Button variant="secondary" onClick={() => handleDeny(accessRequest)}>
           Deny
         </Button>
-        <Button variant="primary" onClick={handleApprove}>
+        <Button variant="primary" onClick={() => handleApprove(accessRequest)}>
           Approve
         </Button>
       </div>

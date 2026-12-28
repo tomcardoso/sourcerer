@@ -8,6 +8,7 @@ import type {
   OpenExistingVaultResult,
   MoveVaultResult,
   UnlockResult,
+  ExtensionAccessRequest,
   DiagnosticsReport,
   SaveDiagnosticsResult,
   Project,
@@ -74,13 +75,18 @@ const sourcererApi = {
     ipcRenderer.on('app:locked', handler);
     return () => ipcRenderer.removeListener('app:locked', handler);
   },
-  onExtensionAccessRequest: (callback: () => void): (() => void) => {
-    const handler = () => callback();
+  onExtensionAccessRequest: (callback: (request: ExtensionAccessRequest) => void): (() => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, request: ExtensionAccessRequest) => callback(request);
     ipcRenderer.on('extension:access-request', handler);
     return () => ipcRenderer.removeListener('extension:access-request', handler);
   },
-  approveExtension: (): Promise<void> => ipcRenderer.invoke('http:approve-extension'),
-  denyExtension: (): Promise<void> => ipcRenderer.invoke('http:deny-extension'),
+  onExtensionAccessRequestClosed: (callback: (requestId: string) => void): (() => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, requestId: string) => callback(requestId);
+    ipcRenderer.on('extension:access-request-closed', handler);
+    return () => ipcRenderer.removeListener('extension:access-request-closed', handler);
+  },
+  approveExtension: (requestId: string): Promise<void> => ipcRenderer.invoke('http:approve-extension', requestId),
+  denyExtension: (requestId: string): Promise<void> => ipcRenderer.invoke('http:deny-extension', requestId),
   onRemindersChanged: (callback: () => void): (() => void) => {
     const handler = () => callback();
     ipcRenderer.on('reminders:changed', handler);

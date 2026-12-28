@@ -424,3 +424,10 @@ export interface ContactScreenshot {
   tab_url: string | null;
   captured_at: number;
 }
+
+/** A browser extension asking to connect. */
+export interface ExtensionAccessRequest {
+  id: string;
+  /** Also shown by the extension, so the reporter can match the two. Null for extension 1.1.x. */
+  code: string | null;
+}

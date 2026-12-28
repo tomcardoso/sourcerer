@@ -101,7 +101,11 @@ The server is bound exclusively to the loopback interface (`127.0.0.1`). It is n
 
 ### Extension authentication
 
-Before the browser extension can connect, you must explicitly approve it in the app. Sourcerer then issues a session token to the extension. Every request the extension makes must include this token. The token is regenerated each time the extension reconnects.
+Before the browser extension can connect, you must explicitly approve it in the app. The extension and the app's prompt show the same six-digit code, so you can check that the request you are approving is the extension's. Sourcerer then issues a session token, once, to the extension that made the request. Reading or adding contacts and sending screenshots all require this token. It is regenerated each time an extension connects, and stops working when the vault locks.
+
+Version 1.1 of the extension can't show a code. Its token goes only to the network connection that made the request, but you can't confirm from the prompt which program asked, so approve it only if you have just clicked **Connect to Sourcerer**.
+
+Approval can't protect against malicious software running under your own user account. Such a program can ask for approval itself, and may be able to read your browser's memory, where the token is kept.
 
 ### Calendar token
 
@@ -109,7 +113,7 @@ The calendar feed URL includes a persistent token. Anyone with this URL can read
 
 ### CORS
 
-CORS headers are only set when the request includes an `Origin` or `Referer` header matching an extension scheme (`chrome-extension://` or `moz-extension://`). In that case the header is reflected back to permit the request. Ordinary web pages — whose origins are `http://` or `https://` — never receive CORS headers and cannot make cross-origin requests to the local server. The session token is the primary authentication gate; CORS is a defence-in-depth measure against browser-based cross-origin attacks.
+CORS headers are only set when the request includes an `Origin` or `Referer` header matching an extension scheme (`chrome-extension://` or `moz-extension://`). In that case the header is reflected back to permit the request. Requests from ordinary web pages — whose origins are `http://` or `https://` — are refused, as are requests addressed to any host name other than `127.0.0.1` or `localhost`. The session token is the primary authentication gate; CORS is a defence-in-depth measure against browser-based cross-origin attacks.
 
 ## Panic wipe
 

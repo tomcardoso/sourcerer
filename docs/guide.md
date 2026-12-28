@@ -242,7 +242,7 @@ See the [extension guide](extension.html) for connection instructions and full f
 
 ### Connecting
 
-Click the Sourcerer icon in the browser toolbar. If this is your first time, click **Connect to Sourcerer** — an approval prompt will appear in the app. Click **Approve**. The connection persists across app restarts, but must be re-granted after the app is locked — either by the auto-lock timer or manually.
+Click the Sourcerer icon in the browser toolbar. If this is your first time, click **Connect to Sourcerer** — an approval prompt will appear in the app. Check that it shows the same code as the extension, then click **Approve**. You need to connect again after the app is locked — by the auto-lock timer or manually — or restarted.
 
 ### What you can do
 

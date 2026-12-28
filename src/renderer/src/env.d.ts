@@ -31,6 +31,7 @@ import type {
   SearchResult,
   TimelineEntry,
   UnlockResult,
+  ExtensionAccessRequest,
   DiagnosticsReport,
   SaveDiagnosticsResult,
 } from '@shared/types';
@@ -57,9 +58,10 @@ declare global {
       lock: () => Promise<void>;
       expandForSetup: () => Promise<void>;
       onLocked: (callback: () => void) => () => void;
-      onExtensionAccessRequest: (callback: () => void) => () => void;
-      approveExtension: () => Promise<void>;
-      denyExtension: () => Promise<void>;
+      onExtensionAccessRequest: (callback: (request: ExtensionAccessRequest) => void) => () => void;
+      onExtensionAccessRequestClosed: (callback: (requestId: string) => void) => () => void;
+      approveExtension: (requestId: string) => Promise<void>;
+      denyExtension: (requestId: string) => Promise<void>;
 
       // App data
       getUser: () => Promise<User>;

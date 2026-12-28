@@ -1,10 +1,12 @@
-import { createServer, IncomingMessage, ServerResponse } from 'http';
+import { createServer, IncomingMessage, Server, ServerResponse } from 'http';
 import { randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import { app, BrowserWindow } from 'electron';
+import { ExtensionAccess } from './extension-access';
 import { isDatabaseOpen, getDatabase } from './database';
 import { normalizeEmail, normalizePhone, validateEmail, validateUrl, detectLinkType, isBlockedHost } from './sanitize';
 import { triggerWaybackSave } from './ipc/contacts';
 import { foldLine } from './utils';
+import type { ExtensionAccessRequest } from '@shared/types';
 
 const MAX_SCREENSHOT_BYTES = 50 * 1024 * 1024;
 const MAX_PENDING_SCREENSHOTS = 20;
@@ -19,24 +21,20 @@ export function consumePendingScreenshot(tempId: string): { buf: Buffer; tabUrl:
 const PORT = 27371;
 const HOST = '127.0.0.1';
 
-type AccessState = 'idle' | 'pending' | 'approved' | 'denied';
+const access = new ExtensionAccess((id) => {
+  BrowserWindow.getAllWindows()[0]?.webContents.send('extension:access-request-closed', id);
+});
 
-let accessState: AccessState = 'idle';
-let sessionToken: string | null = null;
-
-export function approveExtensionAccess(): void {
-  sessionToken = randomBytes(32).toString('base64');
-  accessState = 'approved';
+export function approveExtensionAccess(requestId: string): void {
+  access.approve(requestId);
 }
 
-export function denyExtensionAccess(): void {
-  accessState = 'idle';
-  sessionToken = null;
+export function denyExtensionAccess(requestId: string): void {
+  access.deny(requestId);
 }
 
 export function clearExtensionSession(): void {
-  sessionToken = null;
-  accessState = 'idle';
+  access.clear();
 }
 
 function json(res: ServerResponse, status: number, body: unknown): void {
@@ -56,12 +54,32 @@ function setCorsForExtension(req: IncomingMessage, res: ServerResponse): void {
   if (isExtensionOrigin(origin, referer)) {
     const allowOrigin = origin ?? referer!.split('/').slice(0, 3).join('/');
     res.setHeader('Access-Control-Allow-Origin', allowOrigin);
-    res.setHeader('Access-Control-Allow-Headers', 'X-Sourcerer-Token, Content-Type, X-Tab-Url');
+    res.setHeader('Access-Control-Allow-Headers', 'X-Sourcerer-Token, X-Sourcerer-Request, Content-Type, X-Tab-Url');
     res.setHeader('Vary', 'Origin');
   }
 }
 
+/** Requests must be addressed to this computer by its local name or address. */
+function isLocalHost(req: IncomingMessage): boolean {
+  const host = req.headers['host']?.toLowerCase();
+  const port = req.socket.localPort;
+  return host === `${HOST}:${port}` || host === `localhost:${port}`;
+}
+
+/** Browsers name the site behind a request in Origin. It is missing from the extension's own GET
+ *  requests, so only its presence can be judged. "null" (an origin the browser withholds) is let
+ *  through: no CORS headers are sent for it, so a page behind it can't read any reply. */
+function isFromWebsite(req: IncomingMessage): boolean {
+  const origin = req.headers['origin'];
+  return origin !== undefined && origin !== 'null' && !isExtensionOrigin(origin, undefined);
+}
+
 function handleRequest(req: IncomingMessage, res: ServerResponse): void {
+  if (!isLocalHost(req) || isFromWebsite(req)) {
+    json(res, 403, { error: 'forbidden' });
+    return;
+  }
+
   const url = new URL(req.url ?? '/', `http://${HOST}`);
 
   if (req.method === 'OPTIONS') {
@@ -76,6 +94,7 @@ function handleRequest(req: IncomingMessage, res: ServerResponse): void {
   }
 
   if (req.method === 'GET' && url.pathname === '/status') {
+    res.setHeader('Connection', 'close'); // see extension-access.ts
     json(res, 200, { running: true, locked: !isDatabaseOpen(), version: app.getVersion() });
     return;
   }
@@ -86,6 +105,7 @@ function handleRequest(req: IncomingMessage, res: ServerResponse): void {
     const win = BrowserWindow.getAllWindows()[0];
     if (win) { win.show(); win.focus(); }
     app.focus({ steal: true });
+    res.setHeader('Connection', 'close'); // see extension-access.ts
     res.writeHead(204);
     res.end();
     return;
@@ -93,26 +113,29 @@ function handleRequest(req: IncomingMessage, res: ServerResponse): void {
 
   if (req.method === 'POST' && url.pathname === '/request-access') {
     setCorsForExtension(req, res);
-    if (accessState !== 'pending') {
-      accessState = 'pending';
-      sessionToken = null;
-      const win = BrowserWindow.getAllWindows()[0];
-      if (win) win.webContents.send('extension:access-request');
+    const win = BrowserWindow.getAllWindows()[0];
+    if (!win) {
+      json(res, 503, { error: 'no_window' });
+      return;
     }
-    res.writeHead(202);
-    res.end();
+    // Extension 1.2.0 and later asks for a code to show beside the app's own.
+    const opened = access.request({ withCode: url.searchParams.get('v') === '2', connection: req.socket });
+    if (!opened) {
+      json(res, 409, { error: 'request_open' });
+      return;
+    }
+    const { id, code, secret } = opened;
+    const connection = req.socket;
+    connection.once('close', () => access.connectionClosed(connection));
+    win.webContents.send('extension:access-request', { id, code } satisfies ExtensionAccessRequest);
+    json(res, 202, secret ? { secret, code } : {});
     return;
   }
 
   if (req.method === 'GET' && url.pathname === '/access-status') {
     setCorsForExtension(req, res);
-    if (accessState === 'approved' && sessionToken) {
-      json(res, 200, { status: 'approved', token: sessionToken });
-    } else if (accessState === 'denied') {
-      json(res, 200, { status: 'denied' });
-    } else {
-      json(res, 200, { status: 'pending' });
-    }
+    const secret = req.headers['x-sourcerer-request'];
+    json(res, 200, access.collect({ secret: typeof secret === 'string' ? secret : null, connection: req.socket }));
     return;
   }
 
@@ -146,8 +169,7 @@ function handleRequest(req: IncomingMessage, res: ServerResponse): void {
 
   // All remaining routes require session token + unlocked state
   setCorsForExtension(req, res);
-  const incomingToken = req.headers['x-sourcerer-token'];
-  if (!sessionToken || incomingToken !== sessionToken) {
+  if (!access.isAuthorized(req.headers['x-sourcerer-token'])) {
     json(res, 401, { error: 'unauthorized' });
     return;
   }
@@ -401,8 +423,13 @@ function icalEscape(str: string): string {
     .replace(/\n/g, '\\n');
 }
 
+/** The server without its port, so tests can run it on a free one. */
+export function createHttpServer(): Server {
+  return createServer(handleRequest);
+}
+
 export function startHttpServer(): void {
-  const server = createServer(handleRequest);
+  const server = createHttpServer();
   server.listen(PORT, HOST);
   server.on('error', (err: NodeJS.ErrnoException) => {
     if (err.code !== 'EADDRINUSE') console.error('HTTP server error:', err);

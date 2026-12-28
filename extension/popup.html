@@ -95,6 +95,19 @@
     #status.ok  { color: var(--ok); }
     #status.err { color: var(--danger); }
 
+    /* ── Connection code ─────────────────────────────── */
+    .connect-help { margin-bottom: 10px; }
+    #connect-code {
+      padding: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-family: var(--font-mono);
+      font-size: 24px;
+      font-weight: 500;
+      letter-spacing: 0.1em;
+      text-align: center;
+    }
+
     /* ── Main screen buttons ─────────────────────────── */
     .btn-main {
       display: block;
@@ -369,6 +382,10 @@
   <div id="screen-main" class="screen">
     <p class="screen-intro">Capture the current tab or save selected text and contacts directly to your vault.</p>
     <div id="status">Checking…</div>
+    <div id="connect-panel" class="hidden">
+      <p class="connect-help">Approve in Sourcerer only if it shows this same code.</p>
+      <div id="connect-code"></div>
+    </div>
     <button id="btn-capture"     class="btn-main btn-main--primary hidden" disabled>Save screenshot</button>
     <button id="btn-save-field"  class="btn-main btn-main--secondary hidden">Save selection to contact</button>
     <button id="btn-new-contact" class="btn-main btn-main--secondary hidden">New contact</button>
