@@ -125,7 +125,7 @@ Files are overwritten before deletion where possible, making forensic recovery h
 
 ## Shared projects
 
-A shared project is a second SQLCipher database placed in a folder that a cloud provider replicates between machines. The encryption properties are the same as the main vault: the provider stores ciphertext and never holds your password, so Dropbox, OneDrive, iCloud Drive and Google Drive cannot read the contents of a shared project.
+A shared project is a second SQLCipher database placed in a folder that a cloud provider replicates between machines. It is encrypted the same way as the main vault, but with its own randomly generated key rather than one derived from your master password. That key is contained in the setup link you send to collaborators, so send the link over a secure channel. The provider stores ciphertext and is never given the key, so Dropbox, OneDrive, iCloud Drive and Google Drive cannot read the contents of a shared project.
 
 The consistency properties are weaker, and worth stating plainly. Sourcerer's shared projects are **eventually consistent, provided collaborators do not write within the same cloud-sync upload window**. Cloud providers replicate whole files and fork on concurrent writes — they never merge. When two people save at once, the provider preserves one version and leaves the other beside it as a "conflicted copy", and the changes in that copy are not present in the file Sourcerer subsequently reads. Sourcerer deletes conflicted copies when it finds them, after marking every change on that machine to be pushed again. That recovers the writes of the machine that does the cleaning up, but not necessarily those of the other collaborator, if the copy held their losing write.
 

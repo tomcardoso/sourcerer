@@ -314,7 +314,11 @@ Sourcerer can expose your upcoming reminders as a calendar feed, which you can s
 
 Sourcerer supports lightweight file-based collaboration. A shared project is simply a second SQLCipher database file stored somewhere two or more people can access — a shared Dropbox folder, a team OneDrive, or a network drive.
 
-Each person points their Sourcerer installation at the same file using **Join shared project**. Everyone who accesses the file needs the same master password that was used when it was created.
+Each shared project has its own encryption key, separate from anyone's master password. When you create the project, Sourcerer shows you a **setup link** that contains this key. Send the link to your collaborators over a secure channel, such as Signal: anyone who has both the link and the shared file can read the project.
+
+To join, a collaborator clicks **Join shared project**, pastes the setup link, and locates the shared file on their computer. They keep using their own master password for their own vault.
+
+> **Never share your master password.** Nobody needs it to join a project, and it opens your entire vault and your backups.
 
 ### Sync behaviour
 
@@ -344,7 +348,7 @@ All project data is synced: contact memberships, status, priority, reporter attr
 
 - There is no live conflict resolution UI — last-write-wins is silent.
 - Deleting a contact or project in one installation will propagate to others on the next sync cycle.
-- The shared database file is encrypted with SQLCipher — anyone who gains access to the file still needs the password to read it.
+- The shared database file is encrypted with SQLCipher — anyone who gains access to the file still needs the project's key, which is in the setup link, to read it.
 
 ## Reporting a problem
 
