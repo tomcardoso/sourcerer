@@ -316,7 +316,7 @@ export default function SettingsView({ user, onUserUpdated }: Props) {
         <div className="sv-section">
           <div className="sv-section-title">Outreach reminders</div>
           <p className="sv-hint">
-            Get a native notification when a contact hasn't been contacted within their priority's reminder interval. Configure intervals per priority level above. Reminders can be disabled per-contact in the contact's project tab.
+            Get a native notification when a contact hasn't been contacted within their priority's reminder interval. Sources marked “Do not contact” or “Declined” are never included. Reminders can be disabled per-contact in the contact's project tab.
           </p>
           <Toggle
             checked={outreachRemindersEnabled}

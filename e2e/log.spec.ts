@@ -69,6 +69,45 @@ test('logging an interaction suggests the next status, and offers every one but 
   expect(later).not.toContain('Contacted, no reply');
 });
 
+test('marking a source "Do not contact" removes its outreach reminder, which stays away after a restart', async ({ launch }) => {
+  let s = await launch();
+  await createVault(s.page);
+  await unlock(s.page);
+  await createProject(s.page, 'Ferry Contracts');
+  await addContact(s.page, 'Thaddeus Wren', { projects: ['Ferry Contracts'] });
+
+  const openProjectTab = async () => {
+    const panel = s.page.locator('.detail-panel');
+    await panel.locator('.detail-tab', { hasText: 'Project' }).click();
+    return panel;
+  };
+  let panel = await openProjectTab();
+  await panel.locator('.pt-select').nth(1).selectOption('High');
+  await detailSection(s.page, 'Interaction Log').getByRole('button', { name: '+ Add' }).click();
+  await panel.getByPlaceholder('Log an interaction…').fill('Phoned; asked not to be called again.');
+  await panel.locator('.pt-log-submit').click();
+  await expect(panel.locator('.pt-log-row-body')).toBeVisible();
+
+  // Outreach reminders are created on unlock.
+  s = await restart(s, launch);
+  await openContact(s.page, 'Thaddeus Wren');
+  panel = await openProjectTab();
+  await expect(panel.locator('.pt-reminder-row--auto')).toBeVisible();
+
+  await panel.locator('.pt-select').first().selectOption('Do not contact');
+  await expect(panel.locator('.pt-reminder-row--auto')).toHaveCount(0);
+
+  s = await restart(s, launch);
+  await openContact(s.page, 'Thaddeus Wren');
+  panel = await openProjectTab();
+  await expect(panel.locator('.pt-select').first()).toHaveValue('Do not contact');
+  await expect(panel.locator('.pt-reminder-row--auto')).toHaveCount(0);
+  await s.page.keyboard.press('Escape');
+  await nav(s.page, 'Reminders');
+  await expect(s.page.locator('.reminders-item').first()).toBeVisible();
+  await expect(s.page.locator('.reminders-item', { hasText: 'Thaddeus Wren' })).toHaveCount(0);
+});
+
 test('a reminder can be set, edited, completed, reopened and deleted, and each change outlasts a restart', async ({ launch }) => {
   let s = await launch();
   await createVault(s.page);

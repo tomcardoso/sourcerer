@@ -5,7 +5,7 @@ import type Database from 'better-sqlite3-multiple-ciphers';
 import { getDatabase, isDatabaseOpen } from '../database';
 import { normalizeEmail, normalizePhone, sanitizeOtherLabel, validateEmail, validateUrl } from '../sanitize';
 import { broadcastRemindersChanged } from './reminders';
-import { checkOutreachReminders } from '../sync/outreach-checker';
+import { checkOutreachReminders, clearRefusedOutreachReminders } from '../sync/outreach-checker';
 import { safeScreenshotPath } from './screenshots';
 import type {
   ContactListItem,
@@ -690,7 +690,8 @@ export function registerContactHandlers(): void {
       }
     })();
 
-    if (newEnabled === 0) broadcastRemindersChanged();
+    const clearedRefused = clearRefusedOutreachReminders();
+    if (newEnabled === 0 || clearedRefused) broadcastRemindersChanged();
     broadcastContactsChanged();
   });
 
@@ -711,6 +712,7 @@ export function registerContactHandlers(): void {
           for (const id of membershipIds) stmt.run(priority ?? null, now, id);
         }
       })();
+      if (clearRefusedOutreachReminders()) broadcastRemindersChanged();
       broadcastContactsChanged();
     },
   );

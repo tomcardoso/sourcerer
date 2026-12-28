@@ -130,8 +130,8 @@ Each contact in a project has a status that tracks where you are in the outreach
 | Contacted, no reply | You have reached out but received no response. |
 | In dialogue | An exchange is ongoing. |
 | Interview arranged | A meeting or call is scheduled. |
-| Interviewed, off-record | Interview completed, not for attribution. |
-| Interviewed, on-record | Interview completed, for attribution. |
+| Interviewed, off-record | Interview completed, off the record: you agreed not to publish what was said. |
+| Interviewed, on-record | Interview completed, on the record: you can quote and name the source. |
 | Declined | Contact has declined to participate. |
 | Declined, door open | Declined for now but may reconsider. |
 | Referred to comms | Contact has directed you to a press or communications office. |
@@ -151,6 +151,8 @@ Priority controls how frequently Sourcerer reminds you to follow up on a contact
 | Monitor-only | No automatic reminder |
 
 Reminders appear in the **Reminders** view, and Sourcerer fires a desktop notification when a reminder becomes overdue. You can also subscribe to upcoming reminders as a calendar feed — see [Settings](#settings).
+
+Sources marked **Do not contact** or **Declined** in a project never get automatic reminders for it, whatever their priority. If you change the status later, reminders resume. Reminders you set yourself are not affected.
 
 ### Logging interactions
 
@@ -222,11 +224,11 @@ Contacts can be exported from the global contacts view or from within a project.
 
 ### Sanitised export
 
-The sanitised export mode strips **notes** and the **interaction log** from every contact. Use this when sharing a contact list with someone who should not see reporter notes or the history of outreach attempts.
+The sanitised export mode strips **notes** and the **interaction log** from every contact. It is available when you export a project as CSV or Excel. The file still includes contact details and each source's reporter, theme, priority, status and date of first outreach, so check it before you share it.
 
 ### Printing a contact sheet
 
-From any contact's detail panel, click the print icon to open a formatted contact sheet in the system print dialog. The sheet includes the contact's name, organisation, all contact details, and their project memberships. Notes and interaction logs are not included.
+From any contact's detail panel, click the print icon to open a formatted contact sheet in the system print dialog. The sheet includes the contact's name, organisation, all contact details, their project memberships, your notes, and the interaction log. Check it before you hand it to anyone else.
 
 ## Browser extension
 
@@ -261,7 +263,7 @@ If you choose a location inside a cloud-synced folder (Dropbox, OneDrive, iCloud
 
 ### Changing your master password
 
-Sourcerer re-encrypts the entire database with a new key derived from your new password. All database pages are re-written. You will need to use the new password on all machines that share the same database file.
+Sourcerer re-encrypts the entire database with a new key derived from your new password. All database pages are re-written. If you open the same vault on other machines, use the new password there too. Shared projects are not affected: each has its own key.
 
 ### Auto-lock
 
@@ -286,11 +288,11 @@ Clicking the button reveals a confirmation step that requires you to type **WIPE
 
 ### Backup and restore
 
-The backup function exports an encrypted copy of your database. The backup uses the same master password as the current database. Store backups somewhere separate from the live vault — on an encrypted external drive or in a password-protected archive.
+The backup function exports an encrypted copy of your vault: the database, its salt and your screenshots. The backup uses the same master password as the current database. Store backups somewhere separate from the live vault — on an encrypted external drive or in a password-protected archive.
 
 To restore, select a backup file. Sourcerer will validate the backup before overwriting the live database. The backup must have been made with the same password (or a password you still know).
 
-> **Backup size limit:** Sourcerer will not restore a backup file larger than 250 MB, as a safeguard against accidentally selecting the wrong file.
+> **Backup size limit:** Sourcerer will not restore a backup file larger than 512 MB, as a safeguard against accidentally selecting the wrong file.
 
 ### Automatic backup
 
@@ -298,7 +300,11 @@ Sourcerer can back up your vault automatically once per day. In Settings, enable
 
 ### Redaction mode
 
-Press **Ctrl+Shift+R** at any time to toggle redaction mode. While active, all contact names, organisations, emails, phones, handles, links, and notes are blurred on screen. This is useful when working in a public place or sharing your screen. Press the shortcut again to disable it.
+Press **Ctrl+Shift+R** at any time to toggle redaction mode. While active, it blurs names and organisations in contact lists, the name, organisation, contact details and notes in a contact's panel, and project names in the sidebar. This is useful when working in a public place.
+
+It does not blur everything. Reminders, Mentions, Timeline, Search, interaction logs, tags and the project name at the top of a project stay readable, so avoid those when other people can see your screen.
+
+Press the shortcut again to disable it.
 
 ### Phone number country
 
@@ -306,7 +312,7 @@ Sourcerer normalises all phone numbers to international format (e.g. `+1 202 555
 
 ### Calendar feed
 
-Sourcerer can expose your upcoming reminders as a calendar feed, which you can subscribe to from any local calendar app (Apple Calendar, Outlook, Thunderbird, and others). Copy the calendar URL from Settings and paste it into your calendar app's “Subscribe to calendar” dialog. The feed is served over `http://` on your local machine — it is only accessible while Sourcerer is running, and only from this computer. The feed URL contains a token — if you believe it has been compromised, click **Regenerate token** to invalidate the old URL.
+Sourcerer can expose your upcoming reminders as a calendar feed, which you can subscribe to from any local calendar app (Apple Calendar, Outlook, Thunderbird, and others). Copy the calendar URL from Settings and paste it into your calendar app's “Subscribe to calendar” dialog. The feed is served over `http://` on your local machine — it is only accessible while Sourcerer is running, and only from this computer. Each entry includes the contact's name, the project's name and any reminder note, and your calendar app keeps its own copy outside your encrypted vault. The feed URL contains a token — if you believe it has been compromised, click **Regenerate token** to invalidate the old URL.
 
 ## Collaboration
 
@@ -336,7 +342,9 @@ One more caveat: because there is no server, deciding "which save was last" reli
 
 ### What is and isn't synced
 
-All project data is synced: contact memberships, status, priority, reporter attribution, themes, interaction logs, and reminders.
+Shared projects sync the project's contacts and their details, along with each contact's status, priority, theme, lead reporter and interaction log.
+
+Reminders, screenshots, message drafts and any additional reporters assigned to a contact are not synced. They stay in your own vault.
 
 > **Not synced:** The per-contact notes scratchpad (global notes on a contact, outside of project context) is local to each installation and is never written to the shared file. Whether you've seen or dismissed a news alert is also personal to your own installation — marking an alert as read doesn't clear it for your collaborators.
 

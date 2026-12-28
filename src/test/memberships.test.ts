@@ -11,7 +11,10 @@ vi.mock('electron', () => ({
 
 let testDb: ReturnType<typeof createTestDb>;
 vi.mock('../main/database', () => ({ getDatabase: () => testDb, isDatabaseOpen: () => true }));
-vi.mock('../main/sync/outreach-checker', () => ({ checkOutreachReminders: vi.fn() }));
+vi.mock('../main/sync/outreach-checker', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../main/sync/outreach-checker')>()),
+  checkOutreachReminders: vi.fn(),
+}));
 
 import { ipcMain } from 'electron';
 import { registerContactHandlers } from '../main/ipc/contacts';
@@ -25,6 +28,13 @@ function insertMembership(contactId: string, projectId: string): string {
     'INSERT INTO project_memberships (id, contact_id, project_id, reporter_email, reporter_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
   ).run(id, contactId, projectId, TEST_REPORTER.email, TEST_REPORTER.name, now, now);
   return id;
+}
+
+function insertOutreachReminder(membershipId: string): void {
+  testDb.prepare(
+    `INSERT INTO reminders (id, contact_id, project_id, membership_id, due_date, is_auto_outreach, created_at)
+     SELECT ?, contact_id, project_id, id, 1, 1, 1 FROM project_memberships WHERE id = ?`,
+  ).run(uuidv4(), membershipId);
 }
 
 beforeEach(() => {
@@ -112,6 +122,15 @@ describe('memberships:update', () => {
     expect(row.priority).toBe('High');
   });
 
+  it('removes the outreach reminder of a source marked "Declined" straight away', async () => {
+    const membershipId = insertMembership(insertContact(testDb, 'Bob Jones'), insertProject(testDb, 'Project Beta'));
+    insertOutreachReminder(membershipId);
+
+    await handlers.get('memberships:update')!({}, { membershipId, status: 'Declined', priority: 'High' });
+
+    expect(testDb.prepare('SELECT id FROM reminders').all()).toEqual([]);
+  });
+
   it('advances updated_at after update (timestamp advancement)', async () => {
     const contactId = insertContact(testDb, 'Carol Davis');
     const projId = insertProject(testDb, 'Project Gamma');
@@ -148,6 +167,16 @@ describe('memberships:bulk-update', () => {
 
     const rows = testDb.prepare('SELECT status FROM project_memberships WHERE id IN (?, ?)').all(mid1, mid2) as { status: string }[];
     expect(rows.every((r) => r.status === 'Declined')).toBe(true);
+  });
+
+  it('removes the outreach reminders of sources marked "Do not contact" straight away', async () => {
+    const projId = insertProject(testDb, 'Bulk Project');
+    const mids = ['Alice Smith', 'Bob Jones'].map((name) => insertMembership(insertContact(testDb, name), projId));
+    mids.forEach(insertOutreachReminder);
+
+    await handlers.get('memberships:bulk-update')!({}, { membershipIds: [mids[0]], status: 'Do not contact' });
+
+    expect(testDb.prepare('SELECT membership_id FROM reminders').all()).toEqual([{ membership_id: mids[1] }]);
   });
 
   it('is a no-op when membershipIds is empty', () => {
