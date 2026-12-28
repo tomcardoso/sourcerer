@@ -16,12 +16,14 @@ vi.mock('electron', () => ({
 
 let current: Database.Database;
 vi.mock('../main/database', () => ({ getDatabase: () => current, isDatabaseOpen: () => true }));
-vi.mock('../main/sync/outreach-checker', () => ({ checkOutreachReminders: vi.fn() }));
+vi.mock('../main/sync/outreach-checker');
 
 import { ipcMain } from 'electron';
 import { registerContactHandlers } from '../main/ipc/contacts';
 import { SHARED_SCHEMA_SQL } from '../main/database/shared-schema';
 import { syncProject, writeTombstone } from '../main/sync/engine';
+import { performSearch } from '../main/ipc/search';
+import type { ContactDetail, ProjectContactRow } from '../shared/types';
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
 
@@ -73,6 +75,21 @@ class Reporter {
     return (projectId
       ? this.db.prepare('SELECT c.name FROM contacts c JOIN project_memberships pm ON pm.contact_id = c.id WHERE pm.project_id = ? ORDER BY c.name').pluck().all(projectId)
       : this.db.prepare('SELECT name FROM contacts ORDER BY name').pluck().all()) as string[];
+  }
+
+  /** What this reporter sees shared about a contact in the project. */
+  sharedAbout(contactId: string, projectId = this.shared) {
+    const { projects } = this.do<ContactDetail>('contacts:get', contactId);
+    const p = projects.find((x) => x.id === projectId)!;
+    return { notes: p.shared_notes, by: p.shared_notes_by, tags: p.shared_tags };
+  }
+
+  shareNotes(contactId: string, notes: string, projectId = this.shared): void {
+    this.do('memberships:update-shared-notes', { membershipId: this.membership(contactId, projectId), notes });
+  }
+
+  shareTag(contactId: string, tag: string, projectId = this.shared): void {
+    this.do('memberships:add-shared-tag', { membershipId: this.membership(contactId, projectId), tag });
   }
 
   contact(id: string) {
@@ -173,6 +190,123 @@ describe('notes and tags', () => {
     expect(sam.names()).toEqual(['Wren Halloway']);
     expect(sam.contact(id)?.notes).toBe('sam-private');
     expect(sam.db.prepare('SELECT tag FROM contact_tags WHERE contact_id = ?').pluck().all(id)).toEqual(['mine']);
+  });
+});
+
+describe('shared notes and tags', () => {
+  it('reach collaborators, who can change them', () => {
+    const { id } = sharedContactSamAlsoUses();
+    sam.db.prepare("UPDATE users SET first_name = 'Sam', last_name = 'Okoye'").run();
+    alex.shareNotes(id, 'Call after 5.');
+    alex.shareTag(id, 'Ferry ');
+    alex.sync();
+    sam.sync();
+    expect(sam.sharedAbout(id)).toMatchObject({ notes: 'Call after 5.', tags: ['ferry'] });
+
+    sam.shareNotes(id, 'Call before 9.');
+    sam.shareTag(id, 'dredging');
+    sam.do('memberships:remove-shared-tag', { membershipId: sam.membership(id), tag: 'ferry' });
+    sam.sync();
+    alex.sync();
+    expect(alex.sharedAbout(id)).toEqual({ notes: 'Call before 9.', by: 'Sam Okoye', tags: ['dredging'] });
+
+    alex.shareNotes(id, '  ');
+    alex.sync();
+    sam.sync();
+    expect(sam.sharedAbout(id).notes).toBeNull();
+    expect(sam.contact(id)?.notes).toBe('sam-private');
+  });
+
+  it('stay within one project, even for a contact in two shared ones', () => {
+    const { id } = sharedContactSamAlsoUses();
+    const other = newSharedFile();
+    const second = sam.project('Second', 1);
+    sam.add(id, second);
+    sam.shareNotes(id, 'for-the-desk');
+    sam.shareTag(id, 'desk-tag');
+    sam.sync();
+    sam.sync(other, second);
+    expect(contentsOf(sharedFile)).toContain('for-the-desk');
+    expect(contentsOf(other)).toContain('Wren Halloway');
+    expect(contentsOf(other)).not.toMatch(/for-the-desk|desk-tag/);
+    expect(sam.sharedAbout(id, second)).toMatchObject({ notes: null, tags: [] });
+  });
+
+  it("aren't lost to a status change made at the same time", () => {
+    const { id } = sharedContactSamAlsoUses();
+    alex.shareNotes(id, 'Call after 5.');
+    sam.do('memberships:update', { membershipId: sam.membership(id), status: 'In dialogue', priority: null, theme: null });
+    alex.sync();
+    sam.sync();
+    alex.sync();
+    for (const r of [alex, sam]) {
+      expect(r.sharedAbout(id).notes).toBe('Call after 5.');
+      expect(r.db.prepare('SELECT status FROM project_memberships WHERE id = ?').pluck().get(r.membership(id))).toBe('In dialogue');
+    }
+  });
+
+  it('settle on one tag when both add the same, which either can then remove', () => {
+    const { id } = sharedContactSamAlsoUses();
+    alex.shareTag(id, 'ferry');
+    sam.shareTag(id, 'ferry');
+    alex.sync();
+    sam.sync();
+    sam.do('memberships:remove-shared-tag', { membershipId: sam.membership(id), tag: 'ferry' });
+    sam.sync();
+    alex.sync();
+    sam.sync();
+    expect(alex.sharedAbout(id).tags).toEqual([]);
+    expect(sam.sharedAbout(id).tags).toEqual([]);
+
+    sam.shareTag(id, 'ferry');
+    sam.sync();
+    alex.sync();
+    expect(alex.sharedAbout(id).tags).toEqual(['ferry']);
+  });
+
+  it('leave the shared file with the contact', () => {
+    const { id } = sharedContactSamAlsoUses();
+    alex.shareNotes(id, 'for-the-desk');
+    alex.shareTag(id, 'desk-tag');
+    alex.sync();
+    alex.do('memberships:remove', { contactId: id, projectId: alex.shared });
+    alex.sync();
+    expect(contentsOf(sharedFile)).not.toMatch(/for-the-desk|desk-tag/);
+  });
+
+  it.each([false, true])('survive a merge (both contacts in the project: %s)', (both) => {
+    const { id } = sharedContactSamAlsoUses();
+    alex.shareNotes(id, 'about one');
+    alex.shareTag(id, 'ferry');
+    const keep = insertContact(alex.db, 'W. Halloway');
+    if (both) {
+      alex.add(keep);
+      alex.shareNotes(keep, 'about the other');
+      alex.shareTag(keep, 'ferry');
+      alex.shareTag(keep, 'dredging');
+    }
+    alex.sync();
+    sam.sync();
+    alex.do('contacts:merge', { winnerId: keep, loserId: id, strategy: 'keep' });
+    alex.sync();
+    sam.sync();
+    alex.sync();
+    for (const r of [alex, sam]) {
+      expect(r.sharedAbout(keep).notes).toBe(both ? 'about the other\n\nabout one' : 'about one');
+      expect(r.sharedAbout(keep).tags).toEqual(both ? ['ferry', 'dredging'] : ['ferry']);
+    }
+  });
+
+  it("show in the project's contact list and in search", () => {
+    const { id } = sharedContactSamAlsoUses();
+    sam.shareNotes(id, 'Knows the harbourmaster');
+    sam.shareTag(id, 'ferry');
+    sam.do('contacts:add-tag', { contactId: id, tag: 'mine' });
+    sam.do('contacts:add-tag', { contactId: id, tag: 'ferry' });
+    const [row] = sam.do<ProjectContactRow[]>('contacts:list-for-project', sam.shared);
+    expect(row).toMatchObject({ shared_notes: 'Knows the harbourmaster', tags: ['ferry', 'mine'] });
+    expect(performSearch('harbourmaster', sam.db).map((r) => r.id)).toEqual([id]);
+    expect(sam.do<string[]>('contacts:list-all-tags', undefined)).toEqual(['ferry', 'mine']);
   });
 });
 

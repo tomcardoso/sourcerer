@@ -127,13 +127,13 @@ Files are overwritten before deletion where possible, making forensic recovery h
 
 A shared project is a second SQLCipher database placed in a folder that a cloud provider replicates between machines. The encryption properties are the same as the main vault: the provider stores ciphertext and never holds your password, so Dropbox, OneDrive, iCloud Drive and Google Drive cannot read the contents of a shared project.
 
-A shared file holds only the contacts that are in the project: their details, status and interaction log for that project. Your notes and tags on a contact are never written to it. Removing a contact from the project erases it from the file, but not from the vaults of collaborators who have already synced, or from earlier versions of the file that a cloud provider may keep.
-
 The consistency properties are weaker, and worth stating plainly. Sourcerer's shared projects are **eventually consistent, provided collaborators do not write within the same cloud-sync upload window**. Cloud providers replicate whole files and fork on concurrent writes — they never merge. When two people save at once, the provider preserves one version and leaves the other beside it as a "conflicted copy", and the changes in that copy are not present in the file Sourcerer subsequently reads. Sourcerer deletes conflicted copies when it finds them, after marking every change on that machine to be pushed again. That recovers the writes of the machine that does the cleaning up, but not necessarily those of the other collaborator, if the copy held their losing write.
 
 Where changes do need reconciling, conflict resolution is last-write-wins by wall-clock timestamp at one-second granularity. Those timestamps come from the collaborators' own machines, and there is no server to arbitrate: a client with a materially skewed clock can resolve a conflict backwards, letting an older edit overwrite a newer one.
 
 This is a property of the substrate rather than a defect in the implementation. It is the cost of collaboration with no server and no third party holding a key, and it is the correct tradeoff for this tool — but it means shared projects should not be relied upon as the sole copy of anything critical. Take backups, and prefer working a few minutes apart over editing the same project simultaneously.
+
+A shared file holds only the contacts that are in the project: their details, status, interaction log, and shared notes and tags for that project. Your own notes and tags on a contact are never written to it. Removing a contact from the project erases it from the file, but not from the vaults of collaborators who have already synced, or from earlier versions of the file that a cloud provider may keep.
 
 ## Backups
 

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { app } from 'electron';
 import Database from 'better-sqlite3-multiple-ciphers';
-import { SHARED_SCHEMA_SQL } from './shared-schema';
+import { SHARED_NOTES_AND_TAGS_SQL, SHARED_SCHEMA_SQL } from './shared-schema';
 import { removeNonMembersShared } from '../sync/engine';
 
 // Returns true if version string `a` is >= `b` (simple semver comparison).
@@ -116,6 +116,8 @@ function runSharedMigrations(db: Database.Database): void {
       db.exec('DROP TABLE IF EXISTS contact_tags');
       db.exec("DELETE FROM sync_tombstones WHERE table_name = 'contact_tags'");
       removeNonMembersShared(db);
+      // Their shareable counterparts.
+      db.exec(SHARED_NOTES_AND_TAGS_SQL);
       requireAppVersion(db, SHARED_MIN_APP_VERSION);
       db.pragma('user_version = 3');
     })();

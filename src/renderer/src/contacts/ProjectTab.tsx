@@ -8,6 +8,8 @@ import { CalendarPicker } from '../views/CalendarPicker';
 import Button from '../shell/Button';
 import { LogRow, LogAllModal, fmtReminderDate, sortReminders, fmtLogDate } from './logShared';
 import LogProjectPicker from './LogProjectPicker';
+import NotesSection from './NotesSection';
+import TagsSection from './TagsSection';
 import './ContactDetail.css';
 import type {
   ContactDetail as ContactDetailType,
@@ -1028,6 +1030,31 @@ export default function ProjectTab({ contact, statusOptions, priorityOptions, on
           </div>
         </div>
       </div>
+
+      {/* Kept in view after a project stops being shared, if there's anything in them. */}
+      {(membership.is_shared === 1 || membership.shared_notes || membership.shared_tags.length > 0) && (
+        <>
+          <NotesSection
+            subjectId={membership.membership_id}
+            heading="Shared notes"
+            unsavedLabel={`Changes to ${contact.name}’s shared notes`}
+            notes={membership.shared_notes}
+            hint={`Everyone on ${membership.name} sees these.${membership.shared_notes && membership.shared_notes_by
+              ? ` Last edited by ${membership.shared_notes_by}, ${fmtDateFull(membership.shared_notes_at)}.` : ''}`}
+            save={(notes) => window.sourcerer.updateSharedNotes({ membershipId: membership.membership_id, notes })}
+            onSaved={onMembershipUpdated}
+          />
+          <TagsSection
+            subjectId={membership.membership_id}
+            heading="Shared tags"
+            tags={membership.shared_tags}
+            hint={`Everyone on ${membership.name} sees these.`}
+            add={(tag) => window.sourcerer.addSharedTag({ membershipId: membership.membership_id, tag })}
+            remove={(tag) => window.sourcerer.removeSharedTag({ membershipId: membership.membership_id, tag })}
+            onChanged={onMembershipUpdated}
+          />
+        </>
+      )}
 
       <RemindersSection
         contactId={contact.id}

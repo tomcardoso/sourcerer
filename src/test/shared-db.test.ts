@@ -123,6 +123,8 @@ describe('shared file upgrade', { timeout: 30_000 }, () => {
       CREATE TABLE contact_tags (id TEXT PRIMARY KEY, contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
         tag TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT 0, UNIQUE(contact_id, tag));
       CREATE INDEX idx_shared_contact_tags_contact_id ON contact_tags(contact_id);
+      DROP TABLE membership_shared_notes;
+      DROP TABLE membership_shared_tags;
       INSERT INTO contacts (id, name, notes, created_at, updated_at) VALUES ('in', 'Member', 'a private note', 1, 1), ('out', 'Former member', 'another', 1, 1);
       INSERT INTO contact_tags (id, contact_id, tag) VALUES ('t', 'in', 'private');
       INSERT INTO contact_emails (id, contact_id, email) VALUES ('e1', 'in', 'in@example.com'), ('e2', 'out', 'out@example.com');

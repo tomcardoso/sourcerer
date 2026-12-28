@@ -19,6 +19,8 @@ import type {
   AddContactDetailInput,
   AddContactDetailResult,
   UpdateContactNotesInput,
+  UpdateSharedNotesInput,
+  SharedTagInput,
   UpdateMembershipInput,
   ProjectContactRow,
   InteractionLogEntry,
@@ -194,6 +196,10 @@ const sourcererApi = {
     ipcRenderer.invoke('contacts:add-tag', { contactId, tag }),
   removeContactTag: (contactId: string, tag: string): Promise<void> =>
     ipcRenderer.invoke('contacts:remove-tag', { contactId, tag }),
+  updateSharedNotes: (data: UpdateSharedNotesInput): Promise<void> =>
+    ipcRenderer.invoke('memberships:update-shared-notes', data),
+  addSharedTag: (data: SharedTagInput): Promise<void> => ipcRenderer.invoke('memberships:add-shared-tag', data),
+  removeSharedTag: (data: SharedTagInput): Promise<void> => ipcRenderer.invoke('memberships:remove-shared-tag', data),
   listAllContactTags: (): Promise<string[]> => ipcRenderer.invoke('contacts:list-all-tags'),
 
   // Scratchpad

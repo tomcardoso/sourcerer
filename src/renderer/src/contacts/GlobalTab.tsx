@@ -130,7 +130,8 @@ export default function GlobalTab({ contact, allProjects, onRefresh, onMembershi
   const otherLinks = contact.links.filter((l) => !KNOWN_LINK_TYPES.has(l.type));
   const contactProjectIds = new Set(contact.projects.map((p) => p.id));
   const availableProjects = allProjects.filter((p) => !contactProjectIds.has(p.id));
-  const inSharedProject = allProjects.some((p) => p.is_shared === 1 && contactProjectIds.has(p.id));
+  const inSharedProject = contact.projects.some((p) => p.is_shared === 1);
+  const privateHint = inSharedProject ? 'Only you see these. To share, use the Project tab.' : undefined;
 
   if (editing) {
     return (
@@ -253,15 +254,22 @@ export default function GlobalTab({ contact, allProjects, onRefresh, onMembershi
       )}
 
       <NotesSection
-        contactId={contact.id}
-        contactName={contact.name}
+        subjectId={contact.id}
+        heading="Notes"
+        unsavedLabel={`Changes to ${contact.name}’s notes`}
         notes={contact.notes}
+        hint={privateHint}
+        save={(notes) => window.sourcerer.updateContactNotes({ contactId: contact.id, notes })}
         onSaved={onRefresh}
       />
 
       <TagsSection
-        contactId={contact.id}
+        subjectId={contact.id}
+        heading="Tags"
         tags={contact.tags}
+        hint={privateHint}
+        add={(tag) => window.sourcerer.addContactTag(contact.id, tag)}
+        remove={(tag) => window.sourcerer.removeContactTag(contact.id, tag)}
         onChanged={onRefresh}
       />
 

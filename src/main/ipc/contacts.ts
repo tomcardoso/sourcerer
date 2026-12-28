@@ -16,6 +16,8 @@ import type {
   AddContactDetailResult,
   UpdateContactNotesInput,
   UpdateMembershipInput,
+  UpdateSharedNotesInput,
+  SharedTagInput,
   ContactEmail,
   ContactPhone,
   ContactLink,
@@ -249,9 +251,10 @@ export function registerContactHandlers(): void {
     const handles = stmt(db, 'SELECT id, type, handle, sort_order FROM contact_handles WHERE contact_id = ? ORDER BY sort_order')
       .all(id) as ContactHandle[];
     const projects = stmt(db,
-      `SELECT p.id, p.name, pm.id AS membership_id, pm.status, pm.priority,
+      `SELECT p.id, p.name, p.is_shared, pm.id AS membership_id, pm.status, pm.priority,
               pm.theme, pm.first_outreach_at, pm.reporter_name, pm.reporter_email,
               pm.outreach_reminders_enabled, pm.reporter_conflict,
+              NULLIF(sn.body, '') AS shared_notes, sn.reporter_name AS shared_notes_by, sn.updated_at AS shared_notes_at,
               (SELECT MIN(ile.created_at) FROM interaction_log_entries ile
                JOIN interaction_projects ip ON ip.interaction_id = ile.id
                WHERE ip.membership_id = pm.id) AS first_log_at,
@@ -260,9 +263,10 @@ export function registerContactHandlers(): void {
                WHERE ip.membership_id = pm.id) AS date_last_contacted
        FROM project_memberships pm
        JOIN projects p ON p.id = pm.project_id
+       LEFT JOIN membership_shared_notes sn ON sn.membership_id = pm.id
        WHERE pm.contact_id = ?
        ORDER BY p.name ASC`,
-    ).all(id) as Omit<ContactProject, 'reporters'>[];
+    ).all(id) as Omit<ContactProject, 'reporters' | 'shared_tags'>[];
 
     const membershipIds = projects.map((p) => p.membership_id);
     const allReporters = membershipIds.length
@@ -277,6 +281,8 @@ export function registerContactHandlers(): void {
     const projectsWithReporters: ContactProject[] = projects.map((p) => ({
       ...p,
       reporters: allReporters.filter((r) => r.membership_id === p.membership_id),
+      shared_tags: stmt(db, 'SELECT tag FROM membership_shared_tags WHERE membership_id = ? ORDER BY created_at, tag')
+        .all(p.membership_id).map((r) => (r as { tag: string }).tag),
     }));
 
     const tags = (stmt(db, 'SELECT tag FROM contact_tags WHERE contact_id = ? ORDER BY created_at')
@@ -442,6 +448,7 @@ export function registerContactHandlers(): void {
     const db = getDatabase();
     const rows = stmt(db,
       `SELECT c.id, c.name, c.organization, c.notes,
+              (SELECT NULLIF(body, '') FROM membership_shared_notes WHERE membership_id = pm.id) AS shared_notes,
               pm.id AS membership_id, pm.created_at AS membership_created_at,
               pm.reporter_name, pm.reporter_email,
               pm.theme, pm.priority, pm.status,
@@ -451,13 +458,16 @@ export function registerContactHandlers(): void {
               (SELECT GROUP_CONCAT(phone, ' ') FROM contact_phones WHERE contact_id = c.id) AS phones_raw,
               (SELECT MIN(ile.created_at) FROM interaction_log_entries ile JOIN interaction_projects ip ON ip.interaction_id = ile.id WHERE ip.membership_id = pm.id) AS date_first_contacted,
               (SELECT MAX(ile.created_at) FROM interaction_log_entries ile JOIN interaction_projects ip ON ip.interaction_id = ile.id WHERE ip.membership_id = pm.id) AS date_last_contacted,
-              (SELECT GROUP_CONCAT(tag, '\x1f') FROM (SELECT tag FROM contact_tags WHERE contact_id = c.id ORDER BY created_at)) AS tags_raw
+              (SELECT GROUP_CONCAT(tag, '\x1f') FROM (SELECT tag FROM contact_tags WHERE contact_id = c.id ORDER BY created_at)) AS tags_raw,
+              (SELECT GROUP_CONCAT(tag, '\x1f') FROM (SELECT tag FROM membership_shared_tags WHERE membership_id = pm.id ORDER BY created_at, tag)) AS shared_tags_raw
        FROM project_memberships pm
        JOIN contacts c ON c.id = pm.contact_id
        WHERE pm.project_id = ?
        ORDER BY c.name COLLATE NOCASE ASC`,
-    ).all(projectId) as Array<Omit<ProjectContactRow, 'tags'> & { tags_raw: string | null }>;
-    return rows.map((r) => ({ ...r, tags: r.tags_raw ? r.tags_raw.split('\x1f') : [] }));
+    ).all(projectId) as Array<Omit<ProjectContactRow, 'tags'> & { tags_raw: string | null; shared_tags_raw: string | null }>;
+    const split = (raw: string | null) => (raw ? raw.split('\x1f') : []);
+    // The project's table lists and filters by both kinds together: shared tags, then your own.
+    return rows.map((r) => ({ ...r, tags: [...new Set([...split(r.shared_tags_raw), ...split(r.tags_raw)])] }));
   });
 
   ipcMain.handle('contacts:update', (_, data: UpdateContactInput): void => {
@@ -924,8 +934,45 @@ export function registerContactHandlers(): void {
     broadcastContactsChanged();
   });
 
+  // Notes and tags that the reporters on a shared project see. Kept per project membership.
+  ipcMain.handle('memberships:update-shared-notes', (_, { membershipId, notes }: UpdateSharedNotesInput): void => {
+    if (typeof notes !== 'string') throw new Error('notes must be a string');
+    const db = getDatabase();
+    const user = db.prepare('SELECT first_name, last_name FROM users WHERE id = 1').get() as Pick<User, 'first_name' | 'last_name'>;
+    // Emptied notes are kept as a blank row, so that clearing them reaches everyone. updated_at always
+    // moves past what's there, even if that came from a computer whose clock is ahead.
+    db.prepare(
+      `INSERT INTO membership_shared_notes (membership_id, body, reporter_name, updated_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(membership_id) DO UPDATE SET body = excluded.body, reporter_name = excluded.reporter_name,
+         updated_at = MAX(excluded.updated_at, updated_at + 1)`,
+    ).run(membershipId, notes.trim(), `${user.first_name} ${user.last_name}`.trim(), Math.floor(Date.now() / 1000));
+    broadcastContactsChanged();
+  });
+
+  ipcMain.handle('memberships:add-shared-tag', (_, { membershipId, tag }: SharedTagInput): void => {
+    const normalized = tag.trim().toLowerCase();
+    if (!normalized || normalized.length > 50) return;
+    getDatabase()
+      .prepare('INSERT OR IGNORE INTO membership_shared_tags (id, membership_id, tag, created_at) VALUES (?, ?, ?, ?)')
+      .run(uuidv4(), membershipId, normalized, Math.floor(Date.now() / 1000));
+    broadcastContactsChanged();
+  });
+
+  ipcMain.handle('memberships:remove-shared-tag', (_, { membershipId, tag }: SharedTagInput): void => {
+    const db = getDatabase();
+    db.transaction(() => {
+      const row = db.prepare('SELECT id, created_at FROM membership_shared_tags WHERE membership_id = ? AND tag = ?')
+        .get(membershipId, tag.trim().toLowerCase()) as { id: string; created_at: number } | undefined;
+      if (!row) return;
+      db.prepare('DELETE FROM membership_shared_tags WHERE id = ?').run(row.id);
+      writeTombstone(db, 'membership_shared_tags', row.id, Math.max(Math.floor(Date.now() / 1000), row.created_at));
+    })();
+    broadcastContactsChanged();
+  });
+
+  // Suggestions for either kind of tag.
   ipcMain.handle('contacts:list-all-tags', (): string[] => {
-    return (getDatabase().prepare('SELECT DISTINCT tag FROM contact_tags ORDER BY tag').all() as { tag: string }[]).map((r) => r.tag);
+    return (getDatabase().prepare('SELECT tag FROM contact_tags UNION SELECT tag FROM membership_shared_tags ORDER BY tag').all() as { tag: string }[]).map((r) => r.tag);
   });
 
   ipcMain.handle('contacts:count', (): number => {

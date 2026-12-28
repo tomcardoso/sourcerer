@@ -161,7 +161,7 @@ export function snapshotDatabase(destPath: string): void {
 
 // Increment when adding a new migration block below.
 // Exported for test instrumentation only.
-export const DB_VERSION = 2;
+export const DB_VERSION = 4;
 
 /**
  * Runs schema migrations against an existing database using user_version as
@@ -207,6 +207,15 @@ export function runMigrations(db: Database.Database): void {
       }
 
       db.pragma('user_version = 2');
+    })();
+  }
+
+  // Version 3 is the screenshot key (#497).
+  if (version < 4) {
+    db.transaction(() => {
+      // Adds membership_shared_notes and membership_shared_tags.
+      db.exec(LOCAL_SCHEMA_DDL_SQL);
+      db.pragma('user_version = 4');
     })();
   }
 }

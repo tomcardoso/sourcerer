@@ -1,5 +1,23 @@
-// A contact's notes and tags are private to each reporter, so there is deliberately
-// nowhere to put them here.
+// Notes and tags that reporters choose to share about a contact in this project.
+export const SHARED_NOTES_AND_TAGS_SQL = `
+  CREATE TABLE IF NOT EXISTS membership_shared_notes (
+    membership_id TEXT    PRIMARY KEY REFERENCES project_memberships(id) ON DELETE CASCADE,
+    body          TEXT    NOT NULL,
+    reporter_name TEXT    NOT NULL,
+    updated_at    INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS membership_shared_tags (
+    id            TEXT    PRIMARY KEY,
+    membership_id TEXT    NOT NULL REFERENCES project_memberships(id) ON DELETE CASCADE,
+    tag           TEXT    NOT NULL,
+    created_at    INTEGER NOT NULL,
+    UNIQUE(membership_id, tag)
+  );
+`;
+
+// A contact's own notes and tags are private to each reporter, so there is
+// deliberately nowhere to put them here.
 export const SHARED_SCHEMA_SQL = `
   PRAGMA foreign_keys = ON;
   PRAGMA journal_mode = DELETE;
@@ -97,6 +115,7 @@ export const SHARED_SCHEMA_SQL = `
     UNIQUE(contact_id)
   );
 
+  ${SHARED_NOTES_AND_TAGS_SQL}
   CREATE TABLE IF NOT EXISTS interaction_log_entries (
     id             TEXT    PRIMARY KEY,
     contact_id     TEXT    NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,

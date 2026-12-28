@@ -5,7 +5,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   addContact, answerFileDialog, createProject, createVault, expect, openContact, projectInSidebar,
-  test, unlock, type Sourcerer,
+  restart, test, unlock, type Sourcerer,
 } from './sourcerer';
 
 const PROJECT = 'Harbour Desk';
@@ -50,6 +50,60 @@ async function writeNotes({ page }: Sourcerer, text: string): Promise<void> {
   await page.keyboard.press('Control+Enter');
   await expect(page.locator('.detail-notes')).toHaveText(text);
 }
+
+/** The open contact's section in the Project tab for the shared project, by its heading. */
+async function sharedSection({ page }: Sourcerer, heading: string) {
+  const panel = page.locator('.detail-panel');
+  await panel.locator('.detail-tab', { hasText: 'Project' }).click();
+  return panel.locator('.detail-section').filter({ has: page.locator('.detail-section-label', { hasText: heading }) });
+}
+
+test('shared notes and tags reach the other reporter, who can change them', async ({ launch, home, newHome }) => {
+  const alex = await launch();
+  await createVault(alex.page);
+  await unlock(alex.page);
+  const invitation = await createShared(alex, home);
+  await addContact(alex.page, 'Cordelia Fenwick', { projects: [PROJECT] });
+  let notes = await sharedSection(alex, 'Shared notes');
+  await expect(notes).toContainText(`Everyone on ${PROJECT} sees these.`);
+  await notes.getByRole('button', { name: 'Add shared notes…' }).click();
+  await notes.getByRole('textbox', { name: 'Shared notes' }).fill('Prefers a call after five.');
+  await notes.getByRole('button', { name: 'Save' }).click();
+  await expect(notes.locator('.detail-notes')).toHaveText('Prefers a call after five.');
+  let tags = await sharedSection(alex, 'Shared tags');
+  await tags.getByRole('textbox', { name: 'Shared tags' }).fill('ferry');
+  await tags.getByRole('textbox', { name: 'Shared tags' }).press('Enter');
+  await expect(tags.locator('.tags-chip')).toHaveText(['ferry×']);
+  await sync(alex);
+
+  let sam = await launch(newHome());
+  await createVault(sam.page, { first: 'Sam', last: 'Okoye', email: 'sam.okoye@newsroom.ca' });
+  await unlock(sam.page);
+  await joinShared(sam, invitation);
+  await openContact(sam.page, 'Cordelia Fenwick');
+  notes = await sharedSection(sam, 'Shared notes');
+  await expect(notes.locator('.detail-notes')).toHaveText('Prefers a call after five.');
+  await expect(notes).toContainText('Last edited by Alex Morgan');
+
+  await notes.getByRole('button', { name: 'Edit shared notes' }).click();
+  await notes.getByRole('textbox', { name: 'Shared notes' }).fill('Prefers email.');
+  await notes.getByRole('button', { name: 'Save' }).click();
+  tags = await sharedSection(sam, 'Shared tags');
+  await tags.getByRole('button', { name: 'Remove tag ferry' }).click();
+  await expect(tags.locator('.tags-chip')).toHaveCount(0);
+  sam = await restart(sam, launch);
+  await sync(sam);
+
+  await sync(alex);
+  await openContact(alex.page, 'Cordelia Fenwick');
+  notes = await sharedSection(alex, 'Shared notes');
+  await expect(notes.locator('.detail-notes')).toHaveText('Prefers email.');
+  await expect(notes).toContainText('Last edited by Sam Okoye');
+  await expect((await sharedSection(alex, 'Shared tags')).locator('.tags-chip')).toHaveCount(0);
+  // Sam's and Alex's own notes are separate from these.
+  await alex.page.locator('.detail-tab', { hasText: 'Global' }).click();
+  await expect(alex.page.getByRole('button', { name: 'Add notes…' })).toBeVisible();
+});
 
 test("notes and tags stay private, and a collaborator's deletion only reaches the shared project", async ({ launch, home, newHome }) => {
   const alex = await launch();

@@ -44,6 +44,9 @@
  *
  * Deliberately NOT shared, and should stay that way:
  *   - A contact's notes and tags. The shared schema has nowhere to put them.
+ *     What reporters choose to share instead (membership_shared_notes and
+ *     membership_shared_tags) belongs to the membership, so it stays within
+ *     one project.
  *   - Alert-mention read state (`seen`/`dismissed`): per-user, because the
  *     unseen badge drives *your* attention, not the team's (#448).
  */
@@ -82,6 +85,9 @@ export interface SyncResult {
  *     sub-tables (emails/phones/links/alert_rss): LWW by contact.updated_at. When shared contact is newer, replace the contact row
  *     AND all its sub-tables.
  *   - project_memberships, interaction_log_entries: LWW by updated_at.
+ *   - membership_shared_notes: LWW by its own updated_at, apart from the
+ *     membership's, so a status change can't undo someone's note.
+ *     membership_shared_tags: union, less tombstoned ones.
  *   - contact_alert_mentions: append-only — full-table scan with INSERT OR
  *     IGNORE. No watermarks: rows arrive in the shared file in sync order, not
  *     timestamp order (an offline client can upload old rows long after newer
@@ -121,6 +127,7 @@ export function syncProject(
       pullContacts(localDb, sharedDb, tombstones);
       pullMemberships(localDb, sharedDb, projectId, now, tombstones);
       pullInteractionLogEntries(localDb, sharedDb, projectId, now, tombstones);
+      pullSharedNotesAndTags(localDb, sharedDb, projectId, tombstones);
       pullAppendOnly(localDb, sharedDb, projectId);
     })();
 
@@ -141,6 +148,7 @@ export function syncProject(
       const contacts = pushContacts(localDb, sharedDb, projectId);
       pushedContactIds = contacts.pushed;
       pushedMembershipIds = pushMemberships(localDb, sharedDb, projectId);
+      pushSharedNotesAndTags(localDb, sharedDb, projectId);
       pushedLogEntryIds = pushInteractionLogEntries(localDb, sharedDb, projectId, contacts);
       pushedMentionIds = pushAppendOnly(localDb, sharedDb, projectId, contacts);
     })();
@@ -182,7 +190,7 @@ type TombstoneMap = Map<string, Map<string, number>>;
 const DETAIL_TABLES = ['contact_emails', 'contact_phones', 'contact_links', 'contact_handles'];
 
 // Everything a client may write into a shared file's sync_tombstones.
-const SHARED_TOMBSTONE_TABLES = [...DETAIL_TABLES, 'project_memberships', 'interaction_log_entries'];
+const SHARED_TOMBSTONE_TABLES = [...DETAIL_TABLES, 'project_memberships', 'membership_shared_tags', 'interaction_log_entries'];
 
 type TombstoneRow = { table_name: string; row_id: string; deleted_at: number };
 
@@ -206,7 +214,8 @@ function pullTombstones(local: Database.Database, shared: Database.Database, pro
   const sharedRows = readTombstones(shared);
 
   for (const r of sharedRows) {
-    if (DETAIL_TABLES.includes(r.table_name)) {
+    // A shared tag's tombstone only ever acts on this project (pullSharedNotesAndTags).
+    if (DETAIL_TABLES.includes(r.table_name) || r.table_name === 'membership_shared_tags') {
       writeTombstone(local, r.table_name, r.row_id, r.deleted_at);
     } else if (r.table_name === 'project_memberships') {
       const row = localMembership.get(r.row_id) as { project_id: string } | undefined;
@@ -316,8 +325,10 @@ function applyTombstonesLocal(local: Database.Database, projectId: string, tombs
  * that case by dropping the tombstone and re-pulling the row.
  */
 function applyTombstonesShared(shared: Database.Database, tombstones: TombstoneMap): void {
-  for (const table of ['project_memberships', 'interaction_log_entries'] as const) {
-    const del = shared.prepare(`DELETE FROM "${table}" WHERE id = ? AND updated_at <= ?`);
+  for (const [table, changedAt] of [
+    ['project_memberships', 'updated_at'], ['membership_shared_tags', 'created_at'], ['interaction_log_entries', 'updated_at'],
+  ] as const) {
+    const del = shared.prepare(`DELETE FROM "${table}" WHERE id = ? AND ${changedAt} <= ?`);
     for (const [rowId, deletedAt] of tombstones.get(table) ?? []) del.run(rowId, deletedAt);
   }
 }
@@ -738,6 +749,8 @@ function pullMemberships(
       let savedLogEntryIds: string[] = [];
       let savedReporters: MemberReporter[] = [];
       let savedReminders: SavedReminder[] = [];
+      let savedNote: SharedNoteRow | undefined;
+      let savedTags: SharedTagRow[] = [];
 
       if (conflicting) {
         // Read children before the CASCADE delete removes them.
@@ -745,6 +758,8 @@ function pullMemberships(
         savedLogEntryIds = (local.prepare('SELECT interaction_id FROM interaction_projects WHERE membership_id = ?').all(conflicting.id) as { interaction_id: string }[]).map((r) => r.interaction_id);
         savedReporters = local.prepare('SELECT id, reporter_email, reporter_name FROM membership_reporters WHERE membership_id = ?').all(conflicting.id) as MemberReporter[];
         savedReminders = local.prepare('SELECT id, contact_id, project_id, due_date, note, is_auto_outreach, created_at, completed_at, last_notified_at FROM reminders WHERE membership_id = ?').all(conflicting.id) as SavedReminder[];
+        savedNote = local.prepare('SELECT * FROM membership_shared_notes WHERE membership_id = ?').get(conflicting.id) as SharedNoteRow | undefined;
+        savedTags = local.prepare('SELECT * FROM membership_shared_tags WHERE membership_id = ?').all(conflicting.id) as SharedTagRow[];
         local.prepare('DELETE FROM project_memberships WHERE id = ?').run(conflicting.id);
       }
 
@@ -789,6 +804,10 @@ function pullMemberships(
         for (const mr of savedReporters) {
           local.prepare('INSERT OR IGNORE INTO membership_reporters (id, membership_id, reporter_email, reporter_name) VALUES (?, ?, ?, ?)').run(mr.id, sm.id, mr.reporter_email, mr.reporter_name);
         }
+        if (savedNote) saveNoteIfNewer(local, { ...savedNote, membership_id: sm.id });
+        for (const t of savedTags) {
+          local.prepare('INSERT OR IGNORE INTO membership_shared_tags (id, membership_id, tag, created_at) VALUES (?, ?, ?, ?)').run(t.id, sm.id, t.tag, t.created_at);
+        }
         for (const r of savedReminders) {
           local.prepare('INSERT OR IGNORE INTO reminders (id, contact_id, project_id, membership_id, due_date, note, is_auto_outreach, created_at, completed_at, last_notified_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(r.id, r.contact_id, r.project_id, sm.id, r.due_date, r.note, r.is_auto_outreach, r.created_at, r.completed_at, r.last_notified_at);
         }
@@ -804,6 +823,62 @@ function pullMemberships(
       existingReporterEmails.add(sm.reporter_email);
     }
   }
+}
+
+interface SharedNoteRow { membership_id: string; body: string; reporter_name: string; updated_at: number }
+interface SharedTagRow { id: string; membership_id: string; tag: string; created_at: number }
+
+function saveNoteIfNewer(db: Database.Database, n: SharedNoteRow): void {
+  db.prepare(
+    `INSERT INTO membership_shared_notes (membership_id, body, reporter_name, updated_at)
+     VALUES (@membership_id, @body, @reporter_name, @updated_at)
+     ON CONFLICT(membership_id) DO UPDATE SET
+       body = excluded.body, reporter_name = excluded.reporter_name, updated_at = excluded.updated_at
+     WHERE excluded.updated_at > updated_at`,
+  ).run(n);
+}
+
+function pullSharedNotesAndTags(
+  local: Database.Database,
+  shared: Database.Database,
+  projectId: string,
+  tombstones: TombstoneMap,
+): void {
+  const inProject = new Set(
+    local.prepare('SELECT id FROM project_memberships WHERE project_id = ?').pluck().all(projectId) as string[],
+  );
+  for (const n of shared.prepare('SELECT * FROM membership_shared_notes').all() as SharedNoteRow[]) {
+    if (inProject.has(n.membership_id)) saveNoteIfNewer(local, n);
+  }
+
+  const deleted = tombstones.get('membership_shared_tags') ?? new Map<string, number>();
+  const getTag = local.prepare('SELECT * FROM membership_shared_tags WHERE id = ?');
+  const deleteTag = local.prepare('DELETE FROM membership_shared_tags WHERE id = ?');
+  for (const id of deleted.keys()) {
+    const t = getTag.get(id) as SharedTagRow | undefined;
+    if (t && inProject.has(t.membership_id)) deleteTag.run(id);
+  }
+  // When two reporters add the same tag, both end up with the shared file's id for it,
+  // so either of them can remove it.
+  const saveTag = local.prepare(
+    `INSERT INTO membership_shared_tags (id, membership_id, tag, created_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT DO UPDATE SET id = excluded.id, created_at = excluded.created_at`,
+  );
+  for (const t of shared.prepare('SELECT * FROM membership_shared_tags').all() as SharedTagRow[]) {
+    if (!inProject.has(t.membership_id) || deleted.has(t.id)) continue;
+    saveTag.run(t.id, t.membership_id, t.tag, t.created_at);
+  }
+}
+
+function pushSharedNotesAndTags(local: Database.Database, shared: Database.Database, projectId: string): void {
+  const inShared = new Set(shared.prepare('SELECT id FROM project_memberships').pluck().all() as string[]);
+  const rows = <T extends { membership_id: string }>(table: string) => (local
+    .prepare(`SELECT t.* FROM "${table}" t JOIN project_memberships pm ON pm.id = t.membership_id WHERE pm.project_id = ?`)
+    .all(projectId) as T[]).filter((r) => inShared.has(r.membership_id));
+
+  for (const n of rows<SharedNoteRow>('membership_shared_notes')) saveNoteIfNewer(shared, n);
+  const addTag = shared.prepare('INSERT OR IGNORE INTO membership_shared_tags (id, membership_id, tag, created_at) VALUES (?, ?, ?, ?)');
+  for (const t of rows<SharedTagRow>('membership_shared_tags')) addTag.run(t.id, t.membership_id, t.tag, t.created_at);
 }
 
 function pullAppendOnly(

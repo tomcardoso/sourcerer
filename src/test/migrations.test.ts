@@ -103,6 +103,17 @@ describe('runMigrations', () => {
       expect(db.pragma('user_version', { simple: true })).toBe(DB_VERSION);
     });
 
+    it('migration 4: adds the shared notes and tags tables, leaving contacts as they were', () => {
+      const db = createDbAtVersion(2);
+      db.exec('DROP TABLE membership_shared_notes; DROP TABLE membership_shared_tags;');
+      db.prepare('INSERT INTO contacts (id, name, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run('c1', 'Alice', 'mine', 1, 1);
+      runMigrations(db);
+      expect(db.prepare('SELECT COUNT(*) FROM membership_shared_notes').pluck().get()).toBe(0);
+      expect(db.prepare('SELECT COUNT(*) FROM membership_shared_tags').pluck().get()).toBe(0);
+      expect(db.prepare('SELECT notes FROM contacts').pluck().get()).toBe('mine');
+      expect(db.pragma('user_version', { simple: true })).toBe(DB_VERSION);
+    });
+
     it('is safe to run when the table already has updated_at (fresh DB)', () => {
       const db = createDbAtVersion(1);
       runMigrations(db);

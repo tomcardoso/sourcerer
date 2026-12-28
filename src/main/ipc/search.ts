@@ -52,10 +52,20 @@ export function performSearch(query: string, db: Database.Database): SearchResul
       )
       .all(pattern) as typeof contacts;
 
-    // Merge: preserve FTS rank order, append email-only then phone-only hits
+    const sharedNoteContacts = db
+      .prepare(
+        `SELECT DISTINCT c.id, c.name, c.organization
+         FROM membership_shared_notes sn
+         JOIN project_memberships pm ON pm.id = sn.membership_id
+         JOIN contacts c ON c.id = pm.contact_id
+         WHERE sn.body LIKE ? ESCAPE '\\'`,
+      )
+      .all(pattern) as typeof contacts;
+
+    // Merge: preserve FTS rank order, append email-only, phone-only then shared-note hits
     const seen = new Set(ftsContacts.map((c) => c.id));
     contacts = [...ftsContacts];
-    for (const c of [...emailContacts, ...phoneContacts]) {
+    for (const c of [...emailContacts, ...phoneContacts, ...sharedNoteContacts]) {
       if (!seen.has(c.id)) { contacts.push(c); seen.add(c.id); }
     }
     if (contacts.length > 15) contacts = contacts.slice(0, 15);

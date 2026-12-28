@@ -43,7 +43,7 @@ export function useProjectContacts(
     }
     if (filters.notes) {
       const q = filters.notes.toLowerCase();
-      result = result.filter((r) => (r.notes ?? '').toLowerCase().includes(q));
+      result = result.filter((r) => `${r.notes ?? ''}\n${r.shared_notes ?? ''}`.toLowerCase().includes(q));
     }
     if (filters.email) {
       const q = filters.email.toLowerCase();

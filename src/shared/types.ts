@@ -157,6 +157,12 @@ export interface ContactProject {
   outreach_reminders_enabled: 0 | 1;
   reporter_conflict: 0 | 1;
   reporters: Array<{ email: string; name: string }>;
+  is_shared: 0 | 1;
+  /** Notes and tags that everyone on a shared project sees, unlike the contact's own. */
+  shared_notes: string | null;
+  shared_notes_by: string | null;
+  shared_notes_at: number | null;
+  shared_tags: string[];
 }
 
 export interface ContactDetail {
@@ -212,6 +218,17 @@ export interface UpdateContactInput {
 export interface UpdateContactNotesInput {
   contactId: string;
   notes: string;
+}
+
+/** Notes on a contact that everyone on a shared project sees. */
+export interface UpdateSharedNotesInput {
+  membershipId: string;
+  notes: string;
+}
+
+export interface SharedTagInput {
+  membershipId: string;
+  tag: string;
 }
 
 /**
@@ -316,6 +333,8 @@ export interface ProjectContactRow {
   theme: string | null;
   priority: string | null;
   status: string | null;
+  shared_notes: string | null;
+  /** Shared tags, then the reporter's own. */
   tags: string[];
 }
 

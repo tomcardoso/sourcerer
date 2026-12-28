@@ -58,7 +58,7 @@ Click **New contact** from the contacts view or from within a project. The minim
 Each contact can hold:
 
 - **Name**, **organisation**, and **title / role**
-- **Notes** — a freeform scratchpad, private to you: not sent to collaborators on shared projects, and left out of sanitised exports
+- **Notes** — a freeform scratchpad, private to you: not sent to collaborators on shared projects, and left out of sanitised exports. To tell collaborators something, use [shared notes](#shared-notes-and-tags)
 - **Email addresses** — as many as needed; mark one as primary
 - **Phone numbers** — with labels (mobile, work, etc.); extensions are preserved (e.g., `+1 202 456 1111 ext. 567`)
 - **Messaging handles** — Signal, WhatsApp, Telegram, and others, with a type label
@@ -339,6 +339,15 @@ One more caveat: because there is no server, deciding "which save was last" reli
 All project data is synced: contact memberships, status, priority, reporter attribution, themes, interaction logs, and reminders.
 
 > **Not synced:** A contact's notes and tags are private to you and are never written to the shared file. Whether you've seen or dismissed a news alert is also personal to your own installation — marking an alert as read doesn't clear it for your collaborators.
+
+### Shared notes and tags
+
+A contact in a shared project has two kinds of notes and tags:
+
+- **Notes** and **Tags**, in the contact's Global tab, are private to you.
+- **Shared notes** and **Shared tags**, in the Project tab, are seen by everyone on that project, and anyone on it can change them. They stay in that project, even if the contact is also in another shared one. Sourcerer shows who last edited the shared notes. If two people edit them at the same time, the last version saved replaces the other.
+
+In a project's contact list, the Tags column shows both kinds, and the notes filter searches both.
 
 ### Caveats
 

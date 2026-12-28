@@ -237,6 +237,23 @@ function replaceMembership(db: Database.Database, oldId: string, contactId: stri
   db.prepare('DELETE FROM project_memberships WHERE id = ?').run(oldId);
 }
 
+/** Both contacts were in the project: keep what was shared about either of them. */
+function mergeSharedNotesAndTags(db: Database.Database, fromId: string, toId: string, now: number): void {
+  const getNote = db.prepare('SELECT body FROM membership_shared_notes WHERE membership_id = ?').pluck();
+  const [from, to] = [getNote.get(fromId) as string | undefined, getNote.get(toId) as string | undefined];
+  if (from && !to) {
+    db.prepare('DELETE FROM membership_shared_notes WHERE membership_id = ?').run(toId);
+    db.prepare('UPDATE membership_shared_notes SET membership_id = ?, updated_at = ? WHERE membership_id = ?').run(toId, now, fromId);
+  } else if (from && to && from !== to) {
+    db.prepare('UPDATE membership_shared_notes SET body = ?, updated_at = ? WHERE membership_id = ?').run(`${to}\n\n${from}`, now, toId);
+  }
+  // New ids: the old membership's tags go with it. A tag both have stays as it is.
+  const tags = db.prepare('SELECT tag FROM membership_shared_tags WHERE membership_id = ? ORDER BY created_at').pluck().all(fromId) as string[];
+  for (const tag of tags) {
+    db.prepare('INSERT OR IGNORE INTO membership_shared_tags (id, membership_id, tag, created_at) VALUES (?, ?, ?, ?)').run(uuidv4(), toId, tag, now);
+  }
+}
+
 export function mergeContacts(
   db: Database.Database,
   winnerId: string,
@@ -409,6 +426,7 @@ export function mergeContacts(
         db.prepare(
           'UPDATE OR IGNORE interaction_projects SET membership_id = ? WHERE membership_id = ?',
         ).run(winnerMembership.id, membership.id);
+        mergeSharedNotesAndTags(db, membership.id, winnerMembership.id, now);
         db.prepare('DELETE FROM project_memberships WHERE id = ?').run(membership.id);
       } else if (membership.is_shared) {
         replaceMembership(db, membership.id, winnerId, now);
