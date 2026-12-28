@@ -58,7 +58,7 @@ Click **New contact** from the contacts view or from within a project. The minim
 Each contact can hold:
 
 - **Name**, **organisation**, and **title / role**
-- **Notes** — a freeform scratchpad, private to you: not sent to collaborators on shared projects, and left out of sanitised exports. To tell collaborators something, use [shared notes](#shared-notes-and-tags)
+- **Notes** — a freeform scratchpad, not shared in sanitised exports
 - **Email addresses** — as many as needed; mark one as primary
 - **Phone numbers** — with labels (mobile, work, etc.); extensions are preserved (e.g., `+1 202 456 1111 ext. 567`)
 - **Messaging handles** — Signal, WhatsApp, Telegram, and others, with a type label
@@ -151,8 +151,6 @@ Priority controls how frequently Sourcerer reminds you to follow up on a contact
 | Monitor-only | No automatic reminder |
 
 Reminders appear in the **Reminders** view, and Sourcerer fires a desktop notification when a reminder becomes overdue. You can also subscribe to upcoming reminders as a calendar feed — see [Settings](#settings).
-
-Sources marked **Do not contact** or **Declined** in a project never get automatic reminders for it, whatever their priority. If you change the status later, reminders resume. Reminders you set yourself are not affected.
 
 ### Logging interactions
 
@@ -340,7 +338,7 @@ Shared projects work by putting one database file in a folder your cloud provide
 
 The reason for that rule is that cloud providers sync whole files. They do not merge two versions of a file — when two people save inside the same upload window, the provider keeps one version and sets the other aside.
 
-> **About "conflicted copies":** Dropbox and OneDrive will sometimes leave a second file next to your `.sourcerer` project, named like _"project (Tom's conflicted copy 2026-07-20).sourcerer"_ (Dropbox) or _"project-TOMS-LAPTOP.sourcerer"_ (OneDrive). iCloud Drive can do the same with a number added, like _"project 2.sourcerer"_. That means two people saved at once, and the changes in that copy didn't make it into the main file. You don't need to do anything with it: on its next sync, whichever machine finds the copy first adds the changes in it to the shared project, then deletes it. Sourcerer only treats a file as a copy if it opens with the project's own key, so other files in the folder are left alone. If a collaborator is still on an older version of Sourcerer and their machine finds the copy first, it deletes the copy without adding its changes, so some of the other person's recent edits may be missing. Ask everyone sharing a project to update.
+> **About "conflicted copies":** Dropbox (and the equivalent in OneDrive, iCloud Drive and Google Drive) will sometimes leave a second file next to your `.sourcerer` project with a name like _"project (Tom's conflicted copy 2026-07-20).sourcerer"_. That means two people saved at once, and the changes in that copy didn't make it into the main file. You don't need to do anything with it: Sourcerer deletes conflicted copies on its next sync, and before it does, it sends all of its own changes to the shared project again, so work saved on that machine is restored. Because the copy can be cleaned up from either machine, some of the other person's recent changes may still not reach the shared project. If a collaborator's recent edits are missing, ask them to make those edits again.
 
 One more caveat: because there is no server, deciding "which save was last" relies on the clocks of the machines involved. If someone's computer clock is significantly wrong, their older change can beat a newer one. This is rare, but it is the reason the app can't promise perfect ordering.
 
@@ -350,24 +348,12 @@ Shared projects sync the project's contacts and their details, along with each c
 
 Reminders, screenshots, message drafts and any additional reporters assigned to a contact are not synced. They stay in your own vault.
 
-> **Not synced:** A contact's notes and tags are private to you and are never written to the shared file. Whether you've seen or dismissed a news alert is also personal to your own installation — marking an alert as read doesn't clear it for your collaborators.
-
-### Shared notes and tags
-
-A contact in a shared project has two kinds of notes and tags:
-
-- **Notes** and **Tags**, in the contact's Global tab, are private to you.
-- **Shared notes** and **Shared tags**, in the Project tab, are seen by everyone on that project, and anyone on it can change them. They stay in that project, even if the contact is also in another shared one. Sourcerer shows who last edited the shared notes. If two people edit them at the same time, the last version saved replaces the other.
-
-In a project's contact list, the Tags column shows both kinds, and the notes filter searches both.
+> **Not synced:** Whether you've seen or dismissed a news alert is personal to your own installation — marking an alert as read doesn't clear it for your collaborators.
 
 ### Caveats
 
 - There is no live conflict resolution UI — last-write-wins is silent.
-- Everyone keeps their own record of a contact, and the project holds a shared copy. If a collaborator deletes a contact, or merges it into another, it leaves the shared project for everyone, but your own record of it stays, along with your notes, your tags and your other projects.
-- Removing a contact from a shared project takes its details and interaction log out of the shared file on the next sync, so someone who joins later won't receive them. Collaborators who had already synced keep their own copy.
-- A contact's details, such as emails, phones, handles and links, follow it between shared projects. If you add a phone number to a contact who is in two of them, both teams receive it.
-- Everyone sharing a project needs Sourcerer 0.2.8 or later. Once one person has updated, older versions can't open the shared file and ask to be updated.
+- Deleting a contact or project in one installation will propagate to others on the next sync cycle.
 - The shared database file is encrypted with SQLCipher — anyone who gains access to the file still needs the project's key, which is in the setup link, to read it.
 
 ## Reporting a problem

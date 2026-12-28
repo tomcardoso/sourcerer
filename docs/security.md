@@ -38,7 +38,7 @@ Avoid passwords derived from personal information (birthdays, names, addresses) 
 The following are encrypted at rest:
 
 - The SQLite database — all contacts, projects, interactions, reminders, alerts, and settings
-- Screenshots captured by the browser extension, stored as encrypted files alongside the database. Each has its own key, kept inside the database, so changing your master password doesn't affect them
+- Screenshots captured by the browser extension, stored encrypted alongside the database
 
 Encryption is full-database: SQLCipher encrypts every page of the SQLite file, including table structure, indexes, and all data.
 
@@ -128,13 +128,11 @@ The database and salt file are overwritten before deletion where possible, makin
 
 A shared project is a second SQLCipher database placed in a folder that a cloud provider replicates between machines. It is encrypted the same way as the main vault, but with its own randomly generated key rather than one derived from your master password. That key is contained in the setup link you send to collaborators, so send the link over a secure channel. The provider stores ciphertext and is never given the key, so Dropbox, OneDrive, iCloud Drive and Google Drive cannot read the contents of a shared project.
 
-The consistency properties are weaker, and worth stating plainly. Sourcerer's shared projects are **eventually consistent, provided collaborators do not write within the same cloud-sync upload window**. Cloud providers replicate whole files and fork on concurrent writes — they never merge. When two people save at once, the provider preserves one version and leaves the other beside it as a "conflicted copy", and the changes in that copy are not present in the file Sourcerer subsequently reads. When Sourcerer finds a conflicted copy that opens with the project's key, it merges the copy's changes into the shared file by the same last-write-wins rules as any sync, and deletes the copy only once that sync has succeeded. That recovers the losing write whichever collaborator's machine finds the copy first, as long as that machine runs a version with this behaviour. It does not make concurrent writes safe: a change made to the same record on both sides is still resolved by last write wins, and a provider that keeps the losing version out of sight rather than as a second file leaves Sourcerer nothing to merge. Apple's developer documentation (TN2336) describes iCloud Drive doing exactly that for most conflicts, adding a numbered second file only when two devices create a file of the same name.
+The consistency properties are weaker, and worth stating plainly. Sourcerer's shared projects are **eventually consistent, provided collaborators do not write within the same cloud-sync upload window**. Cloud providers replicate whole files and fork on concurrent writes — they never merge. When two people save at once, the provider preserves one version and leaves the other beside it as a "conflicted copy", and the changes in that copy are not present in the file Sourcerer subsequently reads. Sourcerer deletes conflicted copies when it finds them, after marking every change on that machine to be pushed again. That recovers the writes of the machine that does the cleaning up, but not necessarily those of the other collaborator, if the copy held their losing write.
 
 Where changes do need reconciling, conflict resolution is last-write-wins by wall-clock timestamp at one-second granularity. Those timestamps come from the collaborators' own machines, and there is no server to arbitrate: a client with a materially skewed clock can resolve a conflict backwards, letting an older edit overwrite a newer one.
 
 This is a property of the substrate rather than a defect in the implementation. It is the cost of collaboration with no server and no third party holding a key, and it is the correct tradeoff for this tool — but it means shared projects should not be relied upon as the sole copy of anything critical. Take backups, and prefer working a few minutes apart over editing the same project simultaneously.
-
-A shared file holds only the contacts that are in the project: their details, status, interaction log, and shared notes and tags for that project. Your own notes and tags on a contact are never written to it. Removing a contact from the project erases it from the file, but not from the vaults of collaborators who have already synced, or from earlier versions of the file that a cloud provider may keep.
 
 ## Backups
 
