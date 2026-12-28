@@ -2,7 +2,7 @@ import { v4 as uuidv4 } from 'uuid';
 import type Database from 'better-sqlite3-multiple-ciphers';
 import type { DedupContact, DuplicatePair } from '@shared/types';
 import { normalizeEmail } from './sanitize';
-import { writeTombstone } from './sync/engine';
+import { writeContactRemoval } from './sync/engine';
 
 export function loadDedupContacts(db: Database.Database): DedupContact[] {
   const contacts = db
@@ -214,6 +214,46 @@ export function dismissPair(db: Database.Database, aId: string, bId: string): vo
   ).run(a, b, Math.floor(Date.now() / 1000));
 }
 
+/**
+ * Moves a shared project's membership to another contact, under a new id. The
+ * old id is tombstoned, which is what tells collaborators that the old contact
+ * has left the project.
+ */
+function replaceMembership(db: Database.Database, oldId: string, contactId: string, now: number): void {
+  const newId = uuidv4();
+  const row = db.prepare('SELECT * FROM project_memberships WHERE id = ?').get(oldId) as Record<string, unknown>;
+  const cols = Object.keys(row);
+  // UNIQUE(contact_id, project_id) holds: contactId isn't in this project yet.
+  db.prepare(`INSERT INTO project_memberships (${cols.join(', ')}) VALUES (${cols.map((c) => `@${c}`).join(', ')})`)
+    .run({ ...row, id: newId, contact_id: contactId, updated_at: now });
+  // Everything that points at the membership, found at runtime so new tables are never missed.
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").pluck().all() as string[];
+  for (const table of tables) {
+    const fks = db.prepare(`PRAGMA foreign_key_list("${table}")`).all() as { from: string; table: string }[];
+    for (const fk of fks.filter((f) => f.table === 'project_memberships')) {
+      db.prepare(`UPDATE "${table}" SET "${fk.from}" = ? WHERE "${fk.from}" = ?`).run(newId, oldId);
+    }
+  }
+  db.prepare('DELETE FROM project_memberships WHERE id = ?').run(oldId);
+}
+
+/** Both contacts were in the project: keep what was shared about either of them. */
+function mergeSharedNotesAndTags(db: Database.Database, fromId: string, toId: string, now: number): void {
+  const getNote = db.prepare('SELECT body FROM membership_shared_notes WHERE membership_id = ?').pluck();
+  const [from, to] = [getNote.get(fromId) as string | undefined, getNote.get(toId) as string | undefined];
+  if (from && !to) {
+    db.prepare('DELETE FROM membership_shared_notes WHERE membership_id = ?').run(toId);
+    db.prepare('UPDATE membership_shared_notes SET membership_id = ?, updated_at = ? WHERE membership_id = ?').run(toId, now, fromId);
+  } else if (from && to && from !== to) {
+    db.prepare('UPDATE membership_shared_notes SET body = ?, updated_at = ? WHERE membership_id = ?').run(`${to}\n\n${from}`, now, toId);
+  }
+  // New ids: the old membership's tags go with it. A tag both have stays as it is.
+  const tags = db.prepare('SELECT tag FROM membership_shared_tags WHERE membership_id = ? ORDER BY created_at').pluck().all(fromId) as string[];
+  for (const tag of tags) {
+    db.prepare('INSERT OR IGNORE INTO membership_shared_tags (id, membership_id, tag, created_at) VALUES (?, ?, ?, ?)').run(uuidv4(), toId, tag, now);
+  }
+}
+
 export function mergeContacts(
   db: Database.Database,
   winnerId: string,
@@ -361,14 +401,21 @@ export function mergeContacts(
 
     // Snapshot the loser's log entry and mention IDs before they're remapped to
     // the winner below. Their shared-DB copies still hang off the loser and get
-    // cascade-deleted when the loser's tombstone is applied there, so their push
+    // cascade-deleted when the loser is taken out of the file, so their push
     // records must be cleared for them to re-push under the winner's contact_id.
     const loserLogEntryIds = (db.prepare('SELECT id FROM interaction_log_entries WHERE contact_id = ?').all(loserId) as Array<{ id: string }>).map((r) => r.id);
     const loserMentionIds = (db.prepare('SELECT id FROM contact_alert_mentions WHERE contact_id = ?').all(loserId) as Array<{ id: string }>).map((r) => r.id);
 
     const loserMemberships = db
-      .prepare('SELECT id, project_id FROM project_memberships WHERE contact_id = ?')
-      .all(loserId) as Array<{ id: string; project_id: string }>;
+      .prepare(
+        `SELECT pm.id, pm.project_id, p.is_shared
+         FROM project_memberships pm JOIN projects p ON p.id = pm.project_id WHERE pm.contact_id = ?`,
+      )
+      .all(loserId) as Array<{ id: string; project_id: string; is_shared: 0 | 1 }>;
+
+    // In shared projects the loser leaves and the winner joins, so collaborators
+    // keep their own record of the loser (see engine.ts).
+    writeContactRemoval(db, loserId, now);
 
     for (const membership of loserMemberships) {
       const winnerMembership = db
@@ -379,7 +426,10 @@ export function mergeContacts(
         db.prepare(
           'UPDATE OR IGNORE interaction_projects SET membership_id = ? WHERE membership_id = ?',
         ).run(winnerMembership.id, membership.id);
+        mergeSharedNotesAndTags(db, membership.id, winnerMembership.id, now);
         db.prepare('DELETE FROM project_memberships WHERE id = ?').run(membership.id);
+      } else if (membership.is_shared) {
+        replaceMembership(db, membership.id, winnerId, now);
       } else {
         db.prepare('UPDATE project_memberships SET contact_id = ?, updated_at = ? WHERE id = ?').run(
           winnerId,
@@ -429,20 +479,13 @@ export function mergeContacts(
       loserId,
     );
 
-    // Tombstone the loser so shared-project sync deletes it (and, via CASCADE,
-    // its shared sub-rows) instead of resurrecting it on the next pull.
-    writeTombstone(db, 'contacts', loserId, now);
-
     // Clear push records so everything absorbed by the winner re-pushes: the
-    // winner itself (wholesale, for all projects), the remapped log entries and
-    // mentions, and the loser's memberships (remapped ones re-push under the
-    // winner; deleted ones are cascade-cleaned in shared by the tombstone).
+    // winner itself (wholesale, for all projects), and the remapped log entries
+    // and mentions.
     const clearPush = db.prepare('DELETE FROM sync_pushed WHERE table_name = ? AND row_id = ?');
     clearPush.run('contacts', winnerId);
-    clearPush.run('contacts', loserId);
     for (const id of loserLogEntryIds) clearPush.run('interaction_log_entries', id);
     for (const id of loserMentionIds) clearPush.run('contact_alert_mentions', id);
-    for (const m of loserMemberships) clearPush.run('project_memberships', m.id);
 
     db.prepare('DELETE FROM contacts WHERE id = ?').run(loserId);
   });

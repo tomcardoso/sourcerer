@@ -22,6 +22,7 @@ vi.mock('../main/database', () => ({
   isDatabaseOpen: () => true,
 }));
 
+import { Notification } from 'electron';
 import { checkOutreachReminders, clearOutreachNotificationCache, nextWeekday } from '../main/sync/outreach-checker';
 import { broadcastRemindersChanged } from '../main/ipc/reminders';
 
@@ -312,5 +313,70 @@ describe('checkOutreachReminders — archived projects', () => {
     ).n;
     expect(count).toBe(0);
     expect(broadcast).not.toHaveBeenCalled();
+  });
+});
+
+describe('checkOutreachReminders — sources who have refused contact', () => {
+  const setStatus = (membId: string, status: string | null) =>
+    testDb.prepare('UPDATE project_memberships SET status = ? WHERE id = ?').run(status, membId);
+  const reminderCount = () =>
+    (testDb.prepare('SELECT COUNT(*) AS n FROM reminders').get() as { n: number }).n;
+
+  beforeEach(() => {
+    vi.mocked(Notification).mockClear();
+  });
+
+  it.each(['Do not contact', 'Declined'])('never prompts the reporter to reach out when the status is "%s"', (status) => {
+    insertUser();
+    const { projId, contactId } = insertProjectAndContact();
+    setStatus(insertMembership(contactId, projId, 7), status);
+
+    checkOutreachReminders();
+
+    expect(reminderCount()).toBe(0);
+    expect(Notification).not.toHaveBeenCalled();
+  });
+
+  it.each([null, 'In dialogue', 'Declined, door open', 'Ghosted'])('still prompts when the status is "%s"', (status) => {
+    insertUser();
+    const { projId, contactId } = insertProjectAndContact();
+    setStatus(insertMembership(contactId, projId, 7), status);
+
+    checkOutreachReminders();
+
+    expect(reminderCount()).toBe(1);
+    expect(Notification).toHaveBeenCalledOnce();
+  });
+
+  it.each([1, 0])('removes an existing outreach reminder but keeps manual ones (reminders enabled: %s)', (enabled) => {
+    insertUser();
+    const { projId, contactId } = insertProjectAndContact();
+    const membId = insertMembership(contactId, projId, 7);
+    checkOutreachReminders();
+    testDb.prepare(
+      `INSERT INTO reminders (id, contact_id, project_id, membership_id, due_date, note, is_auto_outreach, created_at)
+       VALUES ('manual', ?, ?, ?, 1, 'Send the published story', 0, 1)`,
+    ).run(contactId, projId, membId);
+    broadcast.mockClear();
+
+    testDb.prepare('UPDATE users SET outreach_reminders_enabled = ?').run(enabled);
+    setStatus(membId, 'Do not contact');
+    checkOutreachReminders();
+
+    expect(testDb.prepare('SELECT id FROM reminders').all()).toEqual([{ id: 'manual' }]);
+    expect(broadcast).toHaveBeenCalledOnce();
+  });
+
+  it('starts prompting again when the status changes back', () => {
+    insertUser();
+    const { projId, contactId } = insertProjectAndContact();
+    const membId = insertMembership(contactId, projId, 7);
+    setStatus(membId, 'Declined');
+    checkOutreachReminders();
+    expect(reminderCount()).toBe(0);
+
+    setStatus(membId, 'In dialogue');
+    checkOutreachReminders();
+    expect(reminderCount()).toBe(1);
   });
 });

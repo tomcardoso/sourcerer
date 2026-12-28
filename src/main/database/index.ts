@@ -108,6 +108,7 @@ export function unlockDatabase(dbPath: string, keyHex: string): Database.Databas
   const db = openRaw(dbPath, keyHex);
   try {
     runMigrations(db);
+    fillScreenshotKeys(db, keyHex);
   } catch (err) {
     db.close();
     throw new MigrationError(err);
@@ -125,6 +126,16 @@ export function getDatabase(): Database.Database {
 export function getKeyHex(): string {
   if (!activeKeyHex) throw new Error('Database is not open.');
   return activeKeyHex;
+}
+
+/** Each screenshot file is encrypted with its own key, stored on its row, so a
+ *  password change never touches the files. Older versions encrypted them with
+ *  the database key and stored none. This records that key on those rows, which
+ *  must happen before the password next changes: the old key can't be derived
+ *  afterwards. Runs on every unlock, not once as a migration, because an older
+ *  version sharing the vault can still add rows without a key. */
+export function fillScreenshotKeys(db: Database.Database, keyHex: string): void {
+  db.prepare('UPDATE contact_screenshots SET key = ? WHERE key IS NULL').run(keyHex);
 }
 
 export function updateActiveKeyHex(newKeyHex: string): void {
@@ -161,7 +172,7 @@ export function snapshotDatabase(destPath: string): void {
 
 // Increment when adding a new migration block below.
 // Exported for test instrumentation only.
-export const DB_VERSION = 2;
+export const DB_VERSION = 4;
 
 /**
  * Runs schema migrations against an existing database using user_version as
@@ -207,6 +218,26 @@ export function runMigrations(db: Database.Database): void {
       }
 
       db.pragma('user_version = 2');
+    })();
+  }
+
+  if (version < 3) {
+    db.transaction(() => {
+      // Databases coming from version < 2 may have just had the table created
+      // with this column by the DDL above.
+      const cols = db.prepare('PRAGMA table_info(contact_screenshots)').all() as { name: string }[];
+      if (!cols.some((c) => c.name === 'key')) {
+        db.exec('ALTER TABLE contact_screenshots ADD COLUMN key TEXT');
+      }
+      db.pragma('user_version = 3');
+    })();
+  }
+
+  if (version < 4) {
+    db.transaction(() => {
+      // Adds membership_shared_notes and membership_shared_tags.
+      db.exec(LOCAL_SCHEMA_DDL_SQL);
+      db.pragma('user_version = 4');
     })();
   }
 }

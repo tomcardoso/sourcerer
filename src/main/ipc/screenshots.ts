@@ -3,7 +3,7 @@ import { randomUUID } from 'crypto';
 import { createCipheriv, createDecipheriv, randomBytes } from 'crypto';
 import fs from 'fs/promises';
 import path from 'path';
-import { getDatabase, getKeyHex } from '../database';
+import { getDatabase } from '../database';
 import { consumePendingScreenshot } from '../http-server';
 import { getPaths } from '../utils';
 import type { ContactScreenshot } from '@shared/types';
@@ -40,7 +40,14 @@ function decryptBuffer(data: Buffer, keyHex: string, ivHex: string): Buffer {
   const enc = data.subarray(16);
   const decipher = createDecipheriv('aes-256-gcm', key, iv);
   decipher.setAuthTag(tag);
-  return Buffer.concat([decipher.update(enc), decipher.final()]);
+  try {
+    return Buffer.concat([decipher.update(enc), decipher.final()]);
+  } catch {
+    // Versions up to 0.2.7 lost the key to existing screenshots when the password changed.
+    throw new Error(
+      "This screenshot can't be decrypted. If it was saved before you changed your master password in an older version of Sourcerer, a backup made before that change may still have a readable copy.",
+    );
+  }
 }
 
 export function registerScreenshotHandlers(): void {
@@ -56,7 +63,7 @@ export function registerScreenshotHandlers(): void {
         const dir = screenshotsDir();
         await fs.mkdir(dir, { recursive: true });
 
-        const keyHex = getKeyHex();
+        const keyHex = randomBytes(32).toString('hex');
         const { encrypted, iv } = encryptBuffer(entry.buf, keyHex);
 
         const id = randomUUID();
@@ -66,9 +73,9 @@ export function registerScreenshotHandlers(): void {
         const db = getDatabase();
         db.transaction(() => {
           db.prepare(
-            `INSERT INTO contact_screenshots (id, contact_id, tab_url, file_path, iv, captured_at)
-             VALUES (?, ?, ?, ?, ?, ?)`,
-          ).run(id, contactId, entry.tabUrl, fileName, iv, Math.floor(Date.now() / 1000));
+            `INSERT INTO contact_screenshots (id, contact_id, tab_url, file_path, iv, key, captured_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          ).run(id, contactId, entry.tabUrl, fileName, iv, keyHex, Math.floor(Date.now() / 1000));
         })();
         insertedId = id;
 
@@ -108,19 +115,18 @@ export function registerScreenshotHandlers(): void {
       try {
         const db = getDatabase();
         const row = db
-          .prepare('SELECT file_path, iv FROM contact_screenshots WHERE id = ?')
-          .get(screenshotId) as { file_path: string; iv: string } | undefined;
+          .prepare('SELECT file_path, iv, key FROM contact_screenshots WHERE id = ?')
+          .get(screenshotId) as { file_path: string; iv: string; key: string } | undefined;
         if (!row) return { error: 'Not found.' };
 
         const filePath = safeScreenshotPath(row.file_path);
         const encrypted = await fs.readFile(filePath);
-        const keyHex = getKeyHex();
-        const decrypted = decryptBuffer(encrypted, keyHex, row.iv);
+        const decrypted = decryptBuffer(encrypted, row.key, row.iv);
         const mimeType = detectMimeType(decrypted);
         return { data: `data:${mimeType};base64,${decrypted.toString('base64')}` };
       } catch (err) {
         console.error('[screenshots:load] failed:', err);
-        return { error: String(err) };
+        return { error: err instanceof Error ? err.message : String(err) };
       }
     },
   );
@@ -131,15 +137,15 @@ export function registerScreenshotHandlers(): void {
       try {
         const db = getDatabase();
         const row = db
-          .prepare(`SELECT cs.file_path, cs.iv, cs.captured_at, c.name AS contact_name
+          .prepare(`SELECT cs.file_path, cs.iv, cs.key, cs.captured_at, c.name AS contact_name
                     FROM contact_screenshots cs
                     JOIN contacts c ON c.id = cs.contact_id
                     WHERE cs.id = ?`)
-          .get(screenshotId) as { file_path: string; iv: string; captured_at: number; contact_name: string } | undefined;
+          .get(screenshotId) as { file_path: string; iv: string; key: string; captured_at: number; contact_name: string } | undefined;
         if (!row) return { success: false, error: 'Not found.' };
 
         const encrypted = await fs.readFile(safeScreenshotPath(row.file_path));
-        const decrypted = decryptBuffer(encrypted, getKeyHex(), row.iv);
+        const decrypted = decryptBuffer(encrypted, row.key, row.iv);
         const ext = detectMimeType(decrypted) === 'image/png' ? 'png' : 'jpg';
         const d = new Date(row.captured_at * 1000);
         const dateStr = d.toISOString().replace('T', '-').replace(/:/g, '-').slice(0, 19);

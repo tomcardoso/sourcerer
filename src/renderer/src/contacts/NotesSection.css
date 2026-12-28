@@ -4,6 +4,11 @@
   align-items: baseline;
 }
 
+/* Without this the heading picks up the page's default serif, which is never set in capitals. */
+.notes-section-label span {
+  font: inherit;
+}
+
 .notes-section-label .notes-edit-btn {
   font-size: 10px;
   letter-spacing: 0.16em;
@@ -52,6 +57,8 @@
   font-family: var(--font-serif);
   font-size: 14px;
   font-style: italic;
+  letter-spacing: 0;
+  text-transform: none;
   line-height: 1.55;
   color: var(--color-text-dim);
   cursor: text;

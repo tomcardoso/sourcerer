@@ -3,12 +3,19 @@ import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import './TagsSection.css';
 
 interface Props {
-  contactId: string;
+  /** What the tags are on; a different one drops a half-typed tag. */
+  subjectId: string;
+  heading: 'Tags' | 'Shared tags';
   tags: string[];
+  /** Who can see them. */
+  hint?: string;
+  add: (tag: string) => Promise<void>;
+  remove: (tag: string) => Promise<void>;
   onChanged: () => void;
 }
 
-export default function TagsSection({ contactId, tags, onChanged }: Props) {
+/** Tags on a contact: the reporter's own, or the ones shared with a project. */
+export default function TagsSection({ subjectId, heading, tags, hint, add, remove, onChanged }: Props) {
   const [input, setInput] = useState('');
   const [allTags, setAllTags] = useState<string[]>([]);
   const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -18,7 +25,7 @@ export default function TagsSection({ contactId, tags, onChanged }: Props) {
   useEffect(() => {
     setInput('');
     window.sourcerer.listAllContactTags().then(setAllTags);
-  }, [contactId]);
+  }, [subjectId]);
 
   useEffect(() => {
     return window.sourcerer.onContactsChanged(() => {
@@ -45,7 +52,7 @@ export default function TagsSection({ contactId, tags, onChanged }: Props) {
   async function addTag(tag: string): Promise<boolean> {
     const normalized = tag.trim().toLowerCase();
     if (!normalized || normalized.length > 50 || tags.includes(normalized)) return false;
-    await window.sourcerer.addContactTag(contactId, normalized);
+    await add(normalized);
     setInput('');
     setDropdownOpen(false);
     setAllTags((prev) => prev.includes(normalized) ? prev : [...prev, normalized].sort());
@@ -55,12 +62,12 @@ export default function TagsSection({ contactId, tags, onChanged }: Props) {
 
   // A tag typed but not yet added with Enter.
   useUnsavedChanges(trimmed && !tags.includes(trimmed) ? {
-    label: `Tag “${trimmed}”`,
+    label: `${heading === 'Tags' ? 'Tag' : 'Shared tag'} “${trimmed}”`,
     save: () => addTag(trimmed),
   } : null);
 
   async function removeTag(tag: string) {
-    await window.sourcerer.removeContactTag(contactId, tag);
+    await remove(tag);
     onChanged();
   }
 
@@ -80,7 +87,8 @@ export default function TagsSection({ contactId, tags, onChanged }: Props) {
 
   return (
     <div className="detail-section">
-      <div className="detail-section-label">Tags</div>
+      <div className="detail-section-label">{heading}</div>
+      {hint && <p className="detail-section-hint">{hint}</p>}
       <div className="tags-editor" ref={containerRef}>
         <div className="tags-chips">
           {tags.map((t) => (
@@ -96,8 +104,9 @@ export default function TagsSection({ contactId, tags, onChanged }: Props) {
           <input
             ref={inputRef}
             className="tags-input"
+            aria-label={heading}
             value={input}
-            placeholder={tags.length === 0 ? 'Add a tag…' : ''}
+            placeholder={tags.length === 0 ? `Add a ${heading === 'Tags' ? 'tag' : 'shared tag'}…` : ''}
             onChange={(e) => {
               setInput(e.target.value.replace(/,/g, ''));
               setDropdownOpen(true);

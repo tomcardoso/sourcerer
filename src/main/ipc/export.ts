@@ -37,6 +37,7 @@ interface ExportRow {
   Website: string;
   'Other links': string;
   Notes: string;
+  'Shared notes': string;
   Reporter: string;
   Theme: string;
   Priority: string;
@@ -308,7 +309,8 @@ export function registerExportHandlers(): void {
                   (SELECT MIN(ile.created_at) FROM interaction_log_entries ile
                    JOIN interaction_projects ip ON ip.interaction_id = ile.id
                    WHERE ip.membership_id = pm.id) AS first_log_at,
-                  c.id AS contact_id, c.name, c.organization, c.title, c.dob, c.notes
+                  c.id AS contact_id, c.name, c.organization, c.title, c.dob, c.notes,
+                  (SELECT body FROM membership_shared_notes WHERE membership_id = pm.id) AS shared_notes
            FROM project_memberships pm
            JOIN contacts c ON c.id = pm.contact_id
            WHERE pm.project_id = ?
@@ -327,6 +329,7 @@ export function registerExportHandlers(): void {
         title: string | null;
         dob: string | null;
         notes: string | null;
+        shared_notes: string | null;
       }[];
       if (filterSet) memberships = memberships.filter((m) => filterSet.has(m.contact_id));
 
@@ -336,7 +339,7 @@ export function registerExportHandlers(): void {
 
       type LogRow = { id: string; membership_id: string; reporter_name: string; body: string; created_at: number };
       const normalizedRows: (NormalizedContactCore & {
-        reporter: string; theme: string; priority: string; status: string; firstOutreach: string; interactionLog: string;
+        sharedNotes: string; reporter: string; theme: string; priority: string; status: string; firstOutreach: string; interactionLog: string;
       })[] = [];
 
       for (let ci = 0; ci < memberships.length; ci += EXPORT_CHUNK_SIZE) {
@@ -393,6 +396,7 @@ export function registerExportHandlers(): void {
             website: byType('website'),
             other: byType('other'),
             notes: mode === 'full' ? (m.notes ?? '') : '',
+            sharedNotes: mode === 'full' ? (m.shared_notes ?? '') : '',
             reporter: m.reporter_name,
             theme: m.theme ?? '',
             priority: m.priority ?? '',
@@ -423,6 +427,7 @@ export function registerExportHandlers(): void {
         Website: r.website.join('; '),
         'Other links': r.other.join('; '),
         Notes: r.notes,
+        'Shared notes': r.sharedNotes,
         Reporter: r.reporter,
         Theme: r.theme,
         Priority: r.priority,

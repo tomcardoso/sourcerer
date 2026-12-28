@@ -103,11 +103,46 @@ describe('runMigrations', () => {
       expect(db.pragma('user_version', { simple: true })).toBe(DB_VERSION);
     });
 
+    it('migration 4: adds the shared notes and tags tables, leaving contacts as they were', () => {
+      const db = createDbAtVersion(2);
+      db.exec('DROP TABLE membership_shared_notes; DROP TABLE membership_shared_tags;');
+      db.prepare('INSERT INTO contacts (id, name, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run('c1', 'Alice', 'mine', 1, 1);
+      runMigrations(db);
+      expect(db.prepare('SELECT COUNT(*) FROM membership_shared_notes').pluck().get()).toBe(0);
+      expect(db.prepare('SELECT COUNT(*) FROM membership_shared_tags').pluck().get()).toBe(0);
+      expect(db.prepare('SELECT notes FROM contacts').pluck().get()).toBe('mine');
+      expect(db.pragma('user_version', { simple: true })).toBe(DB_VERSION);
+    });
+
     it('is safe to run when the table already has updated_at (fresh DB)', () => {
       const db = createDbAtVersion(1);
       runMigrations(db);
       const cols = db.pragma('table_info(interaction_log_entries)') as { name: string }[];
       expect(cols.filter((c) => c.name === 'updated_at')).toHaveLength(1);
+    });
+  });
+
+  describe('migration 3: contact_screenshots.key', () => {
+    const keyColumns = (db: Database.Database) =>
+      (db.pragma('table_info(contact_screenshots)') as { name: string }[]).filter((c) => c.name === 'key');
+
+    it('adds the column and keeps existing rows, leaving their key empty', () => {
+      const db = createDbAtVersion(2);
+      db.exec('ALTER TABLE contact_screenshots DROP COLUMN key');
+      db.exec("INSERT INTO contacts (id, name, created_at, updated_at) VALUES ('c', 'Source', 0, 0)");
+      db.exec("INSERT INTO contact_screenshots (id, contact_id, file_path, iv, captured_at) VALUES ('s', 'c', 's.enc', 'iv', 0)");
+      runMigrations(db);
+      expect(keyColumns(db)).toHaveLength(1);
+      expect(db.prepare('SELECT id, iv, key FROM contact_screenshots').all()).toEqual([{ id: 's', iv: 'iv', key: null }]);
+      expect(db.pragma('user_version', { simple: true })).toBeGreaterThanOrEqual(3);
+      db.close();
+    });
+
+    it('is safe to run when the table already has the column', () => {
+      const db = createDbAtVersion(1);
+      runMigrations(db);
+      expect(keyColumns(db)).toHaveLength(1);
+      db.close();
     });
   });
 });

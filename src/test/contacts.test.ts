@@ -290,7 +290,7 @@ const updatedAt = (id: string) => (testDb.prepare('SELECT updated_at FROM contac
 const backdate = (id: string) => testDb.prepare('UPDATE contacts SET updated_at = 1 WHERE id = ?').run(id);
 
 describe('contacts:update-notes', () => {
-  it('saves only the notes, leaving every other detail alone, and marks the contact changed', async () => {
+  it('saves only the notes, leaving every other detail alone, and doesn\'t count as a change to the shared ones', async () => {
     const id = insertContact(testDb, 'Alice Smith', { notes: 'old', emails: ['alice@example.com'], phones: ['+1 902 555 0148'], handles: [{ type: 'signal', handle: 'alice.01' }] });
     backdate(id);
 
@@ -298,7 +298,7 @@ describe('contacts:update-notes', () => {
 
     const row = testDb.prepare('SELECT notes FROM contacts WHERE id = ?').get(id) as { notes: string };
     expect(row.notes).toBe('Met at the hearing.\nPrefers Signal.');
-    expect(updatedAt(id)).toBeGreaterThan(1);
+    expect(updatedAt(id)).toBe(1);
     expect(testDb.prepare('SELECT COUNT(*) AS n FROM contact_emails WHERE contact_id = ?').get(id)).toEqual({ n: 1 });
     expect(testDb.prepare('SELECT COUNT(*) AS n FROM contact_phones WHERE contact_id = ?').get(id)).toEqual({ n: 1 });
     expect(testDb.prepare('SELECT COUNT(*) AS n FROM contact_handles WHERE contact_id = ?').get(id)).toEqual({ n: 1 });

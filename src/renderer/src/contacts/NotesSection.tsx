@@ -8,27 +8,34 @@ import './NotesSection.css';
 const IS_MAC = navigator.userAgent.includes('Mac');
 
 interface Props {
-  contactId: string;
-  contactName: string;
+  /** What the notes are on; a different one starts out of edit mode. */
+  subjectId: string;
+  heading: 'Notes' | 'Shared notes';
+  /** Names the notes when asking about unsaved changes. */
+  unsavedLabel: string;
   notes: string | null;
+  /** Who can see them. */
+  hint?: string;
+  save: (notes: string) => Promise<void>;
   onSaved: () => void;
 }
 
 /**
- * A contact's notes, editable where they're shown, without opening the full edit form. Shown even
- * when there are no notes yet, so there's something to click to start them.
+ * Notes on a contact, editable where they're shown, without opening the full edit form. Shown even
+ * when there are no notes yet, so there's something to click to start them. Used for the reporter's
+ * own notes, and for the ones shared with a project.
  */
-export default function NotesSection({ contactId, contactName, notes, onSaved }: Props) {
+export default function NotesSection({ subjectId, heading, unsavedLabel, notes, hint, save: saveNotes, onSaved }: Props) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   // What was just saved, shown until the refreshed contact arrives, so the old notes don't flash back.
   const [justSaved, setJustSaved] = useState<string | null>(null);
-  useEffect(() => { setJustSaved(null); }, [notes, contactId]);
+  useEffect(() => { setJustSaved(null); }, [notes, subjectId]);
   const shown = justSaved ?? notes;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   // Another contact in the same panel starts out of edit mode.
-  useEffect(() => { setEditing(false); }, [contactId]);
+  useEffect(() => { setEditing(false); }, [subjectId]);
 
   useEffect(() => {
     if (!editing) return;
@@ -39,7 +46,7 @@ export default function NotesSection({ contactId, contactName, notes, onSaved }:
   }, [editing]);
 
   const { execute: save, isPending: saving, error } = useMutation(async () => {
-    await window.sourcerer.updateContactNotes({ contactId, notes: draft });
+    await saveNotes(draft);
     setJustSaved(draft.trim() || null);
     setEditing(false);
     onSaved();
@@ -48,7 +55,7 @@ export default function NotesSection({ contactId, contactName, notes, onSaved }:
 
   const dirty = editing && draft.trim() !== (notes ?? '').trim();
   useUnsavedChanges(dirty ? {
-    label: `Changes to ${contactName}’s notes`,
+    label: unsavedLabel,
     save: async () => (await save()) === true,
   } : null);
 
@@ -71,20 +78,21 @@ export default function NotesSection({ contactId, contactName, notes, onSaved }:
   return (
     <div className="detail-section notes-section">
       <div className="detail-section-label notes-section-label">
-        <span>Notes</span>
+        <span>{heading}</span>
         {!editing && (
-          <Button variant="ghost" className="notes-edit-btn" onClick={start} aria-label="Edit notes">
+          <Button variant="ghost" className="notes-edit-btn" onClick={start} aria-label={`Edit ${heading.toLowerCase()}`}>
             Edit
           </Button>
         )}
       </div>
+      {hint && <p className="detail-section-hint">{hint}</p>}
 
       {editing ? (
         <>
           <textarea
             ref={textareaRef}
             className="form-textarea notes-section-input"
-            aria-label="Notes"
+            aria-label={heading}
             rows={6}
             value={draft}
             disabled={saving}
@@ -101,7 +109,7 @@ export default function NotesSection({ contactId, contactName, notes, onSaved }:
       ) : shown ? (
         <p className="detail-notes">{linkifyText(shown)}</p>
       ) : (
-        <button type="button" className="notes-section-empty" onClick={start}>Add notes…</button>
+        <button type="button" className="notes-section-empty" onClick={start}>Add {heading.toLowerCase()}…</button>
       )}
     </div>
   );

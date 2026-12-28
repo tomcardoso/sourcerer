@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { Fragment, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import type { ContactDetail, InteractionLogEntry } from '@shared/types';
 import { fmtDateFull } from '../utils/fmtDate';
@@ -105,10 +105,13 @@ export default function ContactPrintSheet({ contact, logs }: Props) {
             {contact.projects.map((p) => {
               const meta = [p.priority, p.status, p.reporter_name].filter(Boolean).join(' · ');
               return (
-                <div key={p.id} className="cps-project-row">
-                  <span className="cps-project-name">{p.name}</span>
-                  {meta && <span className="cps-project-meta">{meta}</span>}
-                </div>
+                <Fragment key={p.id}>
+                  <div className="cps-project-row">
+                    <span className="cps-project-name">{p.name}</span>
+                    {meta && <span className="cps-project-meta">{meta}</span>}
+                  </div>
+                  {p.shared_notes && <p className="cps-notes">{p.shared_notes}</p>}
+                </Fragment>
               );
             })}
           </section>

@@ -158,6 +158,23 @@ export const LOCAL_SCHEMA_DDL_SQL = `
     UNIQUE(membership_id, reporter_email)
   );
 
+  -- What the reporters on a shared project tell each other about a contact. Kept per
+  -- membership, so it stays within that project. A contact's own notes and tags are private.
+  CREATE TABLE IF NOT EXISTS membership_shared_notes (
+    membership_id TEXT    PRIMARY KEY REFERENCES project_memberships(id) ON DELETE CASCADE,
+    body          TEXT    NOT NULL,
+    reporter_name TEXT    NOT NULL,
+    updated_at    INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS membership_shared_tags (
+    id            TEXT    PRIMARY KEY,
+    membership_id TEXT    NOT NULL REFERENCES project_memberships(id) ON DELETE CASCADE,
+    tag           TEXT    NOT NULL,
+    created_at    INTEGER NOT NULL,
+    UNIQUE(membership_id, tag)
+  );
+
   CREATE TABLE IF NOT EXISTS interaction_log_entries (
     id             TEXT    PRIMARY KEY,
     contact_id     TEXT    NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
@@ -218,6 +235,7 @@ export const LOCAL_SCHEMA_DDL_SQL = `
     tab_url     TEXT,
     file_path   TEXT    NOT NULL,
     iv          TEXT    NOT NULL,
+    key         TEXT,
     captured_at INTEGER NOT NULL
   );
 

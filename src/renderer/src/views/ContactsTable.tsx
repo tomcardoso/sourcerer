@@ -700,7 +700,7 @@ export default function ContactsTable(props: ContactsTableProps) {
                     )}
                   </td>
                   <td className="contact-bool-cell">
-                    {row.notes ? (
+                    {row.notes || pr?.shared_notes ? (
                       <span className="contact-notes-icon">✎</span>
                     ) : (
                       <span className="contact-cell-muted">—</span>

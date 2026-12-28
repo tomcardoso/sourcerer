@@ -5,7 +5,7 @@ import type Database from 'better-sqlite3-multiple-ciphers';
 import { getDatabase, isDatabaseOpen } from '../database';
 import { normalizeEmail, normalizePhone, sanitizeOtherLabel, validateEmail, validateUrl } from '../sanitize';
 import { broadcastRemindersChanged } from './reminders';
-import { checkOutreachReminders } from '../sync/outreach-checker';
+import { checkOutreachReminders, clearRefusedOutreachReminders } from '../sync/outreach-checker';
 import { safeScreenshotPath } from './screenshots';
 import type {
   ContactListItem,
@@ -16,6 +16,8 @@ import type {
   AddContactDetailResult,
   UpdateContactNotesInput,
   UpdateMembershipInput,
+  UpdateSharedNotesInput,
+  SharedTagInput,
   ContactEmail,
   ContactPhone,
   ContactLink,
@@ -32,7 +34,7 @@ import type {
   User,
 } from '@shared/types';
 import { loadDedupContacts, findDuplicatePairs, mergeContacts as mergeContactsDb, loadDismissedPairs, dismissPair } from '../dedup';
-import { writeTombstone } from '../sync/engine';
+import { writeContactRemoval, writeTombstone } from '../sync/engine';
 import type { DuplicatePair } from '@shared/types';
 
 let cachedPairs: DuplicatePair[] = [];
@@ -249,9 +251,10 @@ export function registerContactHandlers(): void {
     const handles = stmt(db, 'SELECT id, type, handle, sort_order FROM contact_handles WHERE contact_id = ? ORDER BY sort_order')
       .all(id) as ContactHandle[];
     const projects = stmt(db,
-      `SELECT p.id, p.name, pm.id AS membership_id, pm.status, pm.priority,
+      `SELECT p.id, p.name, p.is_shared, pm.id AS membership_id, pm.status, pm.priority,
               pm.theme, pm.first_outreach_at, pm.reporter_name, pm.reporter_email,
               pm.outreach_reminders_enabled, pm.reporter_conflict,
+              NULLIF(sn.body, '') AS shared_notes, sn.reporter_name AS shared_notes_by, sn.updated_at AS shared_notes_at,
               (SELECT MIN(ile.created_at) FROM interaction_log_entries ile
                JOIN interaction_projects ip ON ip.interaction_id = ile.id
                WHERE ip.membership_id = pm.id) AS first_log_at,
@@ -260,9 +263,10 @@ export function registerContactHandlers(): void {
                WHERE ip.membership_id = pm.id) AS date_last_contacted
        FROM project_memberships pm
        JOIN projects p ON p.id = pm.project_id
+       LEFT JOIN membership_shared_notes sn ON sn.membership_id = pm.id
        WHERE pm.contact_id = ?
        ORDER BY p.name ASC`,
-    ).all(id) as Omit<ContactProject, 'reporters'>[];
+    ).all(id) as Omit<ContactProject, 'reporters' | 'shared_tags'>[];
 
     const membershipIds = projects.map((p) => p.membership_id);
     const allReporters = membershipIds.length
@@ -277,6 +281,8 @@ export function registerContactHandlers(): void {
     const projectsWithReporters: ContactProject[] = projects.map((p) => ({
       ...p,
       reporters: allReporters.filter((r) => r.membership_id === p.membership_id),
+      shared_tags: stmt(db, 'SELECT tag FROM membership_shared_tags WHERE membership_id = ? ORDER BY created_at, tag')
+        .all(p.membership_id).map((r) => (r as { tag: string }).tag),
     }));
 
     const tags = (stmt(db, 'SELECT tag FROM contact_tags WHERE contact_id = ? ORDER BY created_at')
@@ -357,12 +363,10 @@ export function registerContactHandlers(): void {
     const screenshotPaths = (
       db.prepare('SELECT file_path FROM contact_screenshots WHERE contact_id = ?').all(id) as { file_path: string }[]
     ).map((r) => r.file_path);
-    // Tombstone + delete are one transaction so shared-project sync always sees
-    // the deletion; contacts never in a shared project just get a tombstone that
-    // ages out with the 90-day GC. contact_screenshots rows cascade with the contact.
+    // Removal + delete are one transaction so shared-project sync always sees the
+    // contact leave its shared projects. contact_screenshots rows cascade with the contact.
     db.transaction(() => {
-      writeTombstone(db, 'contacts', id, now);
-      db.prepare("DELETE FROM sync_pushed WHERE table_name = 'contacts' AND row_id = ?").run(id);
+      writeContactRemoval(db, id, now);
       db.prepare('DELETE FROM contacts WHERE id = ?').run(id);
     })();
     for (const filePath of screenshotPaths) {
@@ -444,6 +448,7 @@ export function registerContactHandlers(): void {
     const db = getDatabase();
     const rows = stmt(db,
       `SELECT c.id, c.name, c.organization, c.notes,
+              (SELECT NULLIF(body, '') FROM membership_shared_notes WHERE membership_id = pm.id) AS shared_notes,
               pm.id AS membership_id, pm.created_at AS membership_created_at,
               pm.reporter_name, pm.reporter_email,
               pm.theme, pm.priority, pm.status,
@@ -453,13 +458,16 @@ export function registerContactHandlers(): void {
               (SELECT GROUP_CONCAT(phone, ' ') FROM contact_phones WHERE contact_id = c.id) AS phones_raw,
               (SELECT MIN(ile.created_at) FROM interaction_log_entries ile JOIN interaction_projects ip ON ip.interaction_id = ile.id WHERE ip.membership_id = pm.id) AS date_first_contacted,
               (SELECT MAX(ile.created_at) FROM interaction_log_entries ile JOIN interaction_projects ip ON ip.interaction_id = ile.id WHERE ip.membership_id = pm.id) AS date_last_contacted,
-              (SELECT GROUP_CONCAT(tag, '\x1f') FROM (SELECT tag FROM contact_tags WHERE contact_id = c.id ORDER BY created_at)) AS tags_raw
+              (SELECT GROUP_CONCAT(tag, '\x1f') FROM (SELECT tag FROM contact_tags WHERE contact_id = c.id ORDER BY created_at)) AS tags_raw,
+              (SELECT GROUP_CONCAT(tag, '\x1f') FROM (SELECT tag FROM membership_shared_tags WHERE membership_id = pm.id ORDER BY created_at, tag)) AS shared_tags_raw
        FROM project_memberships pm
        JOIN contacts c ON c.id = pm.contact_id
        WHERE pm.project_id = ?
        ORDER BY c.name COLLATE NOCASE ASC`,
-    ).all(projectId) as Array<Omit<ProjectContactRow, 'tags'> & { tags_raw: string | null }>;
-    return rows.map((r) => ({ ...r, tags: r.tags_raw ? r.tags_raw.split('\x1f') : [] }));
+    ).all(projectId) as Array<Omit<ProjectContactRow, 'tags'> & { tags_raw: string | null; shared_tags_raw: string | null }>;
+    const split = (raw: string | null) => (raw ? raw.split('\x1f') : []);
+    // The project's table lists and filters by both kinds together: shared tags, then your own.
+    return rows.map((r) => ({ ...r, tags: [...new Set([...split(r.shared_tags_raw), ...split(r.tags_raw)])] }));
   });
 
   ipcMain.handle('contacts:update', (_, data: UpdateContactInput): void => {
@@ -582,9 +590,10 @@ export function registerContactHandlers(): void {
   // every email, phone, link and handle from what it's sent, so it can't be used for one field.
   ipcMain.handle('contacts:update-notes', (_, { contactId, notes }: UpdateContactNotesInput): void => {
     if (typeof notes !== 'string') throw new Error('notes must be a string');
-    const now = Math.floor(Date.now() / 1000);
-    const { changes } = stmt(getDatabase(), 'UPDATE contacts SET notes = ?, updated_at = ? WHERE id = ?')
-      .run(notes.trim() || null, now, contactId);
+    // updated_at is left alone: it decides whose version of the shared details wins
+    // when projects sync, and notes are private.
+    const { changes } = stmt(getDatabase(), 'UPDATE contacts SET notes = ? WHERE id = ?')
+      .run(notes.trim() || null, contactId);
     if (changes === 0) throw new Error('Contact not found');
     broadcastContactsChanged();
   });
@@ -690,7 +699,8 @@ export function registerContactHandlers(): void {
       }
     })();
 
-    if (newEnabled === 0) broadcastRemindersChanged();
+    const clearedRefused = clearRefusedOutreachReminders();
+    if (newEnabled === 0 || clearedRefused) broadcastRemindersChanged();
     broadcastContactsChanged();
   });
 
@@ -711,6 +721,7 @@ export function registerContactHandlers(): void {
           for (const id of membershipIds) stmt.run(priority ?? null, now, id);
         }
       })();
+      if (clearRefusedOutreachReminders()) broadcastRemindersChanged();
       broadcastContactsChanged();
     },
   );
@@ -912,32 +923,58 @@ export function registerContactHandlers(): void {
   ipcMain.handle('contacts:add-tag', (_, { contactId, tag }: { contactId: string; tag: string }): void => {
     const normalized = tag.trim().toLowerCase();
     if (!normalized || normalized.length > 50) return;
-    const db = getDatabase();
-    const now = Math.floor(Date.now() / 1000);
-    db.transaction(() => {
-      const { changes } = db.prepare('INSERT OR IGNORE INTO contact_tags (id, contact_id, tag, created_at) VALUES (?, ?, ?, ?)')
-        .run(uuidv4(), contactId, normalized, now);
-      if (changes > 0) db.prepare('UPDATE contacts SET updated_at = ? WHERE id = ?').run(now, contactId);
-    })();
+    // Tags are private, so adding one doesn't count as a change to the contact's shared details.
+    getDatabase()
+      .prepare('INSERT OR IGNORE INTO contact_tags (id, contact_id, tag, created_at) VALUES (?, ?, ?, ?)')
+      .run(uuidv4(), contactId, normalized, Math.floor(Date.now() / 1000));
     broadcastContactsChanged();
   });
 
   ipcMain.handle('contacts:remove-tag', (_, { contactId, tag }: { contactId: string; tag: string }): void => {
     const normalized = tag.trim().toLowerCase();
+    getDatabase().prepare('DELETE FROM contact_tags WHERE contact_id = ? AND tag = ?').run(contactId, normalized);
+    broadcastContactsChanged();
+  });
+
+  // Notes and tags that the reporters on a shared project see. Kept per project membership.
+  ipcMain.handle('memberships:update-shared-notes', (_, { membershipId, notes }: UpdateSharedNotesInput): void => {
+    if (typeof notes !== 'string') throw new Error('notes must be a string');
     const db = getDatabase();
-    const now = Math.floor(Date.now() / 1000);
+    const user = db.prepare('SELECT first_name, last_name FROM users WHERE id = 1').get() as Pick<User, 'first_name' | 'last_name'>;
+    // Emptied notes are kept as a blank row, so that clearing them reaches everyone. updated_at always
+    // moves past what's there, even if that came from a computer whose clock is ahead.
+    db.prepare(
+      `INSERT INTO membership_shared_notes (membership_id, body, reporter_name, updated_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(membership_id) DO UPDATE SET body = excluded.body, reporter_name = excluded.reporter_name,
+         updated_at = MAX(excluded.updated_at, updated_at + 1)`,
+    ).run(membershipId, notes.trim(), `${user.first_name} ${user.last_name}`.trim(), Math.floor(Date.now() / 1000));
+    broadcastContactsChanged();
+  });
+
+  ipcMain.handle('memberships:add-shared-tag', (_, { membershipId, tag }: SharedTagInput): void => {
+    const normalized = tag.trim().toLowerCase();
+    if (!normalized || normalized.length > 50) return;
+    getDatabase()
+      .prepare('INSERT OR IGNORE INTO membership_shared_tags (id, membership_id, tag, created_at) VALUES (?, ?, ?, ?)')
+      .run(uuidv4(), membershipId, normalized, Math.floor(Date.now() / 1000));
+    broadcastContactsChanged();
+  });
+
+  ipcMain.handle('memberships:remove-shared-tag', (_, { membershipId, tag }: SharedTagInput): void => {
+    const db = getDatabase();
     db.transaction(() => {
-      const row = db.prepare('SELECT id FROM contact_tags WHERE contact_id = ? AND tag = ?').get(contactId, normalized) as { id: string } | undefined;
+      const row = db.prepare('SELECT id, created_at FROM membership_shared_tags WHERE membership_id = ? AND tag = ?')
+        .get(membershipId, tag.trim().toLowerCase()) as { id: string; created_at: number } | undefined;
       if (!row) return;
-      db.prepare('DELETE FROM contact_tags WHERE contact_id = ? AND tag = ?').run(contactId, normalized);
-      db.prepare('UPDATE contacts SET updated_at = ? WHERE id = ?').run(now, contactId);
-      db.prepare('INSERT INTO sync_tombstones (table_name, row_id, deleted_at) VALUES (?, ?, ?) ON CONFLICT(table_name, row_id) DO UPDATE SET deleted_at = MAX(deleted_at, excluded.deleted_at)').run('contact_tags', row.id, now);
+      db.prepare('DELETE FROM membership_shared_tags WHERE id = ?').run(row.id);
+      writeTombstone(db, 'membership_shared_tags', row.id, Math.max(Math.floor(Date.now() / 1000), row.created_at));
     })();
     broadcastContactsChanged();
   });
 
+  // Suggestions for either kind of tag.
   ipcMain.handle('contacts:list-all-tags', (): string[] => {
-    return (getDatabase().prepare('SELECT DISTINCT tag FROM contact_tags ORDER BY tag').all() as { tag: string }[]).map((r) => r.tag);
+    return (getDatabase().prepare('SELECT tag FROM contact_tags UNION SELECT tag FROM membership_shared_tags ORDER BY tag').all() as { tag: string }[]).map((r) => r.tag);
   });
 
   ipcMain.handle('contacts:count', (): number => {

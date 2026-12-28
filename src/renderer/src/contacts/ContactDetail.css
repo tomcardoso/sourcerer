@@ -135,6 +135,14 @@
   margin-bottom: 10px;
 }
 
+/* Says who can see a section. */
+.detail-section-hint {
+  margin: 0 0 8px;
+  font-family: var(--font-serif);
+  font-size: 13px;
+  color: var(--color-text-muted);
+}
+
 .detail-link {
   display: block;
   font-size: 13px;

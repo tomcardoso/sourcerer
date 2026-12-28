@@ -11,6 +11,8 @@ import type {
   AddContactDetailInput,
   AddContactDetailResult,
   UpdateContactNotesInput,
+  UpdateSharedNotesInput,
+  SharedTagInput,
   UpdateMembershipInput,
   ProjectContactRow,
   InteractionLogEntry,
@@ -125,6 +127,9 @@ declare global {
       validatePhone: (raw: string) => Promise<boolean>;
       addContactTag: (contactId: string, tag: string) => Promise<void>;
       removeContactTag: (contactId: string, tag: string) => Promise<void>;
+      updateSharedNotes: (data: UpdateSharedNotesInput) => Promise<void>;
+      addSharedTag: (data: SharedTagInput) => Promise<void>;
+      removeSharedTag: (data: SharedTagInput) => Promise<void>;
       listAllContactTags: () => Promise<string[]>;
 
       // Scratchpad
