@@ -18,7 +18,11 @@ Capture pages, save selected text, and add contacts — without leaving your bro
 
 The extension communicates with the Sourcerer desktop app over a local HTTP server on `127.0.0.1:27371`. The app must be open and unlocked for any feature to work.
 
-The first time you open the popup, click **Connect to Sourcerer**. An approval prompt will appear in the app — click **Approve**. This issues a session token to the extension. The token is stored in the browser's session storage and persists until you close the browser. The connection must be re-granted after the app is locked — either by the auto-lock timer or manually — so you may need to reconnect after a lock/unlock cycle.
+The first time you open the popup, click **Connect to Sourcerer**. The extension shows a six-digit code, and an approval prompt with a code appears in the app. If the two codes match, click **Approve**. If the popup has closed, click the extension's icon to see its code again. A request that isn't answered within two minutes is cancelled.
+
+Version 1.1 of the extension doesn't show a code. The app says so in its prompt: approve it only if you have just clicked **Connect to Sourcerer**.
+
+Approving issues a session token to the extension that asked. The token is stored in the browser's session storage and persists until you close the browser. The connection must be re-granted after the app is locked — either by the auto-lock timer or manually — so you may need to reconnect after a lock/unlock cycle.
 
 If the app is locked, the popup will tell you. Unlock it first, then try again.
 
@@ -64,6 +68,6 @@ On Chrome 127 and later the popup opens automatically after you choose an option
 
 The extension can only communicate with `127.0.0.1:27371`. All requests are authenticated with a session token issued by the app and stored only in the browser's session storage — it is cleared when the browser closes.
 
-The local HTTP server only accepts requests that carry a valid `X-Sourcerer-Token` header and originate from a `chrome-extension://` or `moz-extension://` origin. Ordinary web pages cannot reach the server.
+Reading or adding anything requires a valid `X-Sourcerer-Token` header. The app hands the token out once, only to the extension whose request you approved. It refuses requests that come from a website or that aren't addressed to this computer. See [how the app approves an extension](security.md#extension-authentication).
 
 No data is sent to any external server. Screenshots, contacts, and fields go directly into the encrypted local database. The extension has no network permissions beyond `127.0.0.1:27371`.
