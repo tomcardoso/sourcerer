@@ -314,7 +314,11 @@ Sourcerer can expose your upcoming reminders as a calendar feed, which you can s
 
 Sourcerer supports lightweight file-based collaboration. A shared project is simply a second SQLCipher database file stored somewhere two or more people can access — a shared Dropbox folder, a team OneDrive, or a network drive.
 
-Each person points their Sourcerer installation at the same file using **Join shared project**. Everyone who accesses the file needs the same master password that was used when it was created.
+Each shared project has its own encryption key, separate from anyone's master password. When you create the project, Sourcerer shows you a **setup link** that contains this key. Send the link to your collaborators over a secure channel, such as Signal: anyone who has both the link and the shared file can read the project.
+
+To join, a collaborator clicks **Join shared project**, pastes the setup link, and locates the shared file on their computer. They keep using their own master password for their own vault.
+
+> **Never share your master password.** Nobody needs it to join a project, and it opens your entire vault and your backups.
 
 ### Sync behaviour
 
@@ -356,7 +360,7 @@ In a project's contact list, the Tags column shows both kinds, and the notes fil
 - Removing a contact from a shared project takes its details and interaction log out of the shared file on the next sync, so someone who joins later won't receive them. Collaborators who had already synced keep their own copy.
 - A contact's details, such as emails, phones, handles and links, follow it between shared projects. If you add a phone number to a contact who is in two of them, both teams receive it.
 - Everyone sharing a project needs Sourcerer 0.2.8 or later. Once one person has updated, older versions can't open the shared file and ask to be updated.
-- The shared database file is encrypted with SQLCipher — anyone who gains access to the file still needs the password to read it.
+- The shared database file is encrypted with SQLCipher — anyone who gains access to the file still needs the project's key, which is in the setup link, to read it.
 
 ## Reporting a problem
 
