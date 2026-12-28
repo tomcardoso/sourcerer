@@ -31,7 +31,7 @@ Sourcerer is built around the workflow of investigative reporting: you manage a 
 
 Deduplication surfaces likely-duplicate contacts via fuzzy name matching and exact email/phone signals, then presents them side-by-side so you can merge or dismiss each pair with one click.
 
-A browser extension (Chrome and Firefox) captures full-page screenshots from any browser tab and links them to a contact record. Screenshots are encrypted on disk with the same key as the database. Export to CSV, Excel, or vCard; import from CSV or vCard (.vcf).
+A browser extension (Chrome and Firefox) captures full-page screenshots from any browser tab and links them to a contact record. Each screenshot is encrypted on disk with its own key, stored in the encrypted database. Export to CSV, Excel, or vCard; import from CSV or vCard (.vcf).
 
 ---
 

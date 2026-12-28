@@ -4,7 +4,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import Database from 'better-sqlite3-multiple-ciphers';
-import { getDatabase, closeDatabase, getKeyHex, updateActiveKeyHex, setActivePassword, snapshotDatabase } from '../database';
+import { getDatabase, closeDatabase, getKeyHex, fillScreenshotKeys, updateActiveKeyHex, setActivePassword, snapshotDatabase } from '../database';
 import { getPaths, deriveKey, getVaultBundlePath, writeVaultConfig, clearVaultConfig, detectSyncProvider } from '../utils';
 import { autoLock } from '../auto-lock';
 import { clearTrace } from '../diagnostics/trace';
@@ -180,11 +180,12 @@ export function registerSettingsHandlers(): void {
         await fs.writeFile(saltTmpPath, newSalt, { mode: 0o600 });
 
         // Rekey the active database connection in-place.
+        // Any screenshot without a key of its own needs the current one recorded first.
         const db = getDatabase();
+        fillScreenshotKeys(db, currentKeyHex);
         db.pragma(`rekey="x'${newKeyHex}'"`);
 
-
-        // Update the in-memory key and password so screenshot encryption and auto-backups keep working
+        // Update the in-memory key and password so password checks and auto-backups keep working
         updateActiveKeyHex(newKeyHex);
         setActivePassword(newPassword);
 

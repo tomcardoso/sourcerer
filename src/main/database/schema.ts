@@ -218,6 +218,7 @@ export const LOCAL_SCHEMA_DDL_SQL = `
     tab_url     TEXT,
     file_path   TEXT    NOT NULL,
     iv          TEXT    NOT NULL,
+    key         TEXT,
     captured_at INTEGER NOT NULL
   );
 

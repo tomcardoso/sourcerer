@@ -38,7 +38,7 @@ Avoid passwords derived from personal information (birthdays, names, addresses) 
 The following are encrypted at rest:
 
 - The SQLite database — all contacts, projects, interactions, reminders, alerts, and settings
-- Screenshots captured by the browser extension, stored encrypted alongside the database
+- Screenshots captured by the browser extension, stored as encrypted files alongside the database. Each has its own key, kept inside the database, so changing your master password doesn't affect them
 
 Encryption is full-database: SQLCipher encrypts every page of the SQLite file, including table structure, indexes, and all data.
 
