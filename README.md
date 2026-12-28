@@ -31,7 +31,7 @@ Sourcerer is built around the workflow of investigative reporting: you manage a 
 
 Deduplication surfaces likely-duplicate contacts via fuzzy name matching and exact email/phone signals, then presents them side-by-side so you can merge or dismiss each pair with one click.
 
-A browser extension (Chrome and Firefox) captures full-page screenshots from any browser tab and links them to a contact record. Screenshots are encrypted on disk with the same key as the database. Export to CSV, Excel, or vCard; import from CSV or vCard (.vcf).
+A browser extension (Chrome and Firefox) captures full-page screenshots from any browser tab and links them to a contact record. Each screenshot is encrypted on disk with its own key, stored in the encrypted database. Export to CSV, Excel, or vCard; import from CSV or vCard (.vcf).
 
 ---
 
@@ -52,7 +52,7 @@ A browser extension (Chrome and Firefox) captures full-page screenshots from any
 - Priority levels: Critical, High, Medium, Low, Monitor-only — each with a fixed reminder interval
 - Status workflow: Not yet contacted → Contacted, no reply → In dialogue → Interview arranged → Interviewed (off/on-record) → Declined / Declined, door open / Referred to comms / Ghosted / Do not contact
 - Interaction log per source per project
-- Automatic reminder notifications per priority level; manual reminders with due dates and notes
+- Automatic reminder notifications per priority level, except for sources marked Do not contact or Declined; manual reminders with due dates and notes
 
 **Alerts**
 - Google Alerts monitoring per contact; new mentions surfaced in the Mentions view
